@@ -895,7 +895,9 @@ log stream --style compact \
 
 ## 15. 進捗
 
-- [ ] M3-1 DB v2・コレクション基盤・バックアップ
+2026-11-04：M3-1完了。v2マイグレーション（`collections`・`collection_items`・`name_sort_key`）、v1→v2前の `VACUUM INTO` バックアップ（直近3世代）、コレクションCRUD・追加・並べ替え・削除・一括件数、`LibrarySortOrder` と `fetchItems(filter:sort:)` を追加。単体テスト59件。`MadobeBench --seed-images` と `--collections` を追加し、1,000件でクエリ4.4ms／移動2.4ms、10,000件でクエリ21.4ms／移動21.4ms（ファイル実体なしの合成画像、Release）を確認。
+
+- [x] M3-1 DB v2・コレクション基盤・バックアップ
 - [ ] M3-2 コレクションUI（作成・表示・追加）
 - [ ] M3-3 複数選択・DnD・手動並べ替え
 - [ ] M3-4 並び替え・固定シャッフル

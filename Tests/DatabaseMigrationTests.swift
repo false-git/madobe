@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Database migrations")
 struct DatabaseMigrationTests {
-    @Test("v1 creates the M2 schema and indexes")
+    @Test("v2 creates the M3 schema and indexes")
     func createsSchema() async throws {
         let temporary = try TemporaryLibrary()
         defer { temporary.cleanup() }
@@ -19,7 +19,8 @@ struct DatabaseMigrationTests {
                 """)
         }
         #expect(Set(tables).isSuperset(of: [
-            "folders", "images", "image_files", "tags", "image_tags", "grdb_migrations",
+            "folders", "images", "image_files", "tags", "image_tags",
+            "collections", "collection_items", "grdb_migrations",
         ]))
 
         let indexes = try await temporary.database.pool.read { db in
@@ -34,12 +35,26 @@ struct DatabaseMigrationTests {
             "idx_image_files_image",
             "idx_image_files_folder",
             "idx_image_files_sort",
+            "idx_image_files_name_sort",
             "idx_images_rating",
             "idx_images_favorite",
             "idx_images_added",
             "idx_images_last_viewed",
             "idx_image_tags_tag",
+            "idx_collection_items_position",
+            "idx_collection_items_image",
+            "idx_collections_name",
         ]))
+
+        let nameSortKey = try await temporary.database.pool.read { db in
+            try db.columns(in: "image_files").map(\.name)
+        }
+        #expect(nameSortKey.contains("name_sort_key"))
+
+        let applied = try await temporary.database.pool.read { db in
+            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+        }
+        #expect(applied == ["v1", "v2"])
     }
 
     @Test("WAL and foreign keys are enabled")

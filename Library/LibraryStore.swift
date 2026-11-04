@@ -11,6 +11,7 @@ final class LibraryStore {
     private(set) var openError: String?
 
     var filter: LibraryFilter = .all
+    var sortOrder: LibrarySortOrder = .fileName
     private(set) var items: [LibraryItem] = []
     private(set) var folders: [FolderRecord] = []
     private(set) var tags: [TagRecord] = []
@@ -121,6 +122,7 @@ final class LibraryStore {
         reloadGeneration += 1
         let generation = reloadGeneration
         let requestedFilter = filter
+        let requestedSort = sortOrder
 
         isLoading = true
         defer {
@@ -132,8 +134,13 @@ final class LibraryStore {
         let interval = PerformanceLog.signposter.beginInterval("library.query")
         let start = ContinuousClock.now
         do {
-            let fetched = try await service.fetchItems(filter: requestedFilter)
-            guard generation == reloadGeneration, filter == requestedFilter else {
+            let fetched = try await service.fetchItems(
+                filter: requestedFilter,
+                sort: requestedSort
+            )
+            guard generation == reloadGeneration,
+                  filter == requestedFilter,
+                  sortOrder == requestedSort else {
                 PerformanceLog.signposter.endInterval("library.query", interval)
                 return
             }

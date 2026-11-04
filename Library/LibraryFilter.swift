@@ -10,4 +10,5 @@ enum LibraryFilter: Hashable, Sendable {
     case missing
     case folder(Int64)
     case tag(Int64)
+    case collection(Int64)
 }

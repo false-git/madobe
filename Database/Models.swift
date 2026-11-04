@@ -87,6 +87,24 @@ struct ImageFileRecord: Codable, FetchableRecord, MutablePersistableRecord, Iden
     }
 }
 
+struct CollectionRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifiable, Sendable {
+    static let databaseTableName = "collections"
+
+    var id: Int64?
+    var name: String
+    var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case createdAt = "created_at"
+    }
+
+    mutating func didInsert(_ inserted: InsertionSuccess) {
+        id = inserted.rowID
+    }
+}
+
 struct TagRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifiable, Sendable {
     static let databaseTableName = "tags"
 
