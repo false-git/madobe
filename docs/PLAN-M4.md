@@ -1134,7 +1134,9 @@ log stream --style compact \
 
 ## 16. 進捗
 
-- [ ] M4-1 メタデータパーサとPNGチャンク
+2026-11-04：M4-1完了。`PNGTextChunkReader`（tEXt / iTXt / zTXt、zlib展開、16MB上限）、`A1111ParametersParser`（プロンプト・Negative・Seed・モデル・サンプラー・Steps・CFG・LoRA、引用符内カンマ、複数行、CRLF、壊れた入力のraw保持）、`ParsedMetadata` / `LoraEntry` / `MetadataParserVersion` を追加。テスト用PNGチャンク挿入ヘルパーと単体テストを追加し、`xcodebuild test` で110件成功。4KB相当のパーサ処理をReleaseビルドで2,000回計測し、p50 0.055ms／p95 0.104ms／最大0.136ms（目標p95 2ms以内）。PNGチャンク読み取りの定量計測はM4-6で行う。
+
+- [x] M4-1 メタデータパーサとPNGチャンク
 - [ ] M4-2 DB v3・走査統合・バックフィル
 - [ ] M4-3 検索・絞り込み・メタデータ表示
 - [ ] M4-4 ターゲットコレクションとCキー即追加
