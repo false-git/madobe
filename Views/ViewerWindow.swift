@@ -634,24 +634,37 @@ struct ViewerWindow: View {
                 }
                 return library.isSourceAvailable(item)
             },
+            isDisplayed: { id in
+                viewer.displayedImageID == id
+            },
             onShow: { id in
                 viewer.currentImageID = id
             },
             onNextCollection: {
-                guard let nextID = library.nextCollectionID() else {
+                let originalFilter = library.filter
+                let candidates = library.collectionIDsAfterCurrent()
+                guard !candidates.isEmpty else {
                     return nil
                 }
-                await library.applyFilter(.collection(nextID))
-                return SlideshowSequenceSource(
-                    imageIDs: library.items.map(\.id),
-                    canShuffle: library.sortOrder != .random
-                )
+
+                for nextID in candidates {
+                    await library.applyFilter(.collection(nextID))
+                    let hasPlayableItem = library.items.contains {
+                        library.isSourceAvailable($0)
+                    }
+                    if hasPlayableItem {
+                        return SlideshowSequenceSource(
+                            imageIDs: library.items.map(\.id),
+                            canShuffle: library.sortOrder != .random
+                        )
+                    }
+                }
+
+                // 行き先がすべて空なら元の一覧へ戻す。
+                await library.applyFilter(originalFilter)
+                return nil
             }
         )
-
-        if let startID, viewer.displayedImageID == startID {
-            slideshow.noteDisplayed(imageID: startID)
-        }
     }
 
     private func toggleShuffle(_ value: Bool) {

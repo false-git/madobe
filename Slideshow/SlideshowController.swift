@@ -20,6 +20,7 @@ final class SlideshowController {
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var timerGeneration = 0
     @ObservationIgnored private var isPlayable: @MainActor (Int64) -> Bool = { _ in true }
+    @ObservationIgnored private var isDisplayed: @MainActor (Int64) -> Bool = { _ in false }
     @ObservationIgnored private var onShow: @MainActor (Int64) -> Void = { _ in }
     @ObservationIgnored private var onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)?
     @ObservationIgnored private var displayStart: ContinuousClock.Instant?
@@ -45,6 +46,7 @@ final class SlideshowController {
         startingAt imageID: Int64?,
         canShuffle: Bool,
         isPlayable: @escaping @MainActor (Int64) -> Bool,
+        isDisplayed: @escaping @MainActor (Int64) -> Bool = { _ in false },
         onShow: @escaping @MainActor (Int64) -> Void,
         onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)? = nil
     ) {
@@ -52,6 +54,7 @@ final class SlideshowController {
         stopTimer()
         failedIDs.removeAll()
         self.isPlayable = isPlayable
+        self.isDisplayed = isDisplayed
         self.onShow = onShow
         self.onNextCollection = onNextCollection
 
@@ -79,6 +82,9 @@ final class SlideshowController {
         isPaused = false
         beginDisplayMeasurement()
         onShow(sequence[playable])
+        if isDisplayed(sequence[playable]) {
+            noteDisplayed(imageID: sequence[playable])
+        }
     }
 
     func pause() {
@@ -251,6 +257,9 @@ final class SlideshowController {
 
         currentIndex = -1
         show(index: first)
+        if let imageID = currentImageID, isDisplayed(imageID) {
+            noteDisplayed(imageID: imageID)
+        }
     }
 
     private func restartFromStart() {
@@ -259,6 +268,9 @@ final class SlideshowController {
             return
         }
         show(index: first)
+        if let imageID = currentImageID, isDisplayed(imageID) {
+            noteDisplayed(imageID: imageID)
+        }
     }
 
     private func show(index: Int) {

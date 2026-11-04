@@ -135,13 +135,21 @@ final class LibraryStore {
 
     /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
     func nextCollectionID() -> Int64? {
+        collectionIDsAfterCurrent().first
+    }
+
+    /// 現在のコレクションより後ろのコレクションIDを、サイドバー順で返す。
+    /// 空のコレクションを飛ばすために複数候補を返す。
+    func collectionIDsAfterCurrent() -> [Int64] {
         guard case .collection(let currentID) = filter,
-              !collections.isEmpty,
+              collections.count > 1,
               let index = collections.firstIndex(where: { $0.id == currentID }) else {
-            return nil
+            return []
         }
-        let nextIndex = (index + 1) % collections.count
-        return collections[nextIndex].id
+
+        return (1..<collections.count).compactMap { offset in
+            collections[(index + offset) % collections.count].id
+        }
     }
 
     var isSortEnabled: Bool {
