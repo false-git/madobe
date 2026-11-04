@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SortMenu: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(SlideshowController.self) private var slideshow
 
     var body: some View {
         Menu {
@@ -10,6 +11,7 @@ struct SortMenu: View {
                 selection: Binding(
                     get: { library.sortOrder },
                     set: { order in
+                        slideshow.stop()
                         Task { await library.setSortOrder(order) }
                     }
                 )

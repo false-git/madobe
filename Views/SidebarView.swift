@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(SlideshowController.self) private var slideshow
     @State private var folderToRemove: FolderRecord?
     @State private var showsNewCollection = false
     @State private var collectionToRename: CollectionRecord?
@@ -13,6 +14,7 @@ struct SidebarView: View {
             get: { library.filter },
             set: { value in
                 if let value {
+                    slideshow.stop()
                     library.selectFilter(value)
                 }
             }
@@ -78,6 +80,7 @@ struct SidebarView: View {
         ) { folder in
             Button("登録解除", role: .destructive) {
                 folderToRemove = nil
+                slideshow.stop()
                 Task { await library.removeFolder(folder) }
             }
             Button("キャンセル", role: .cancel) {
@@ -115,6 +118,7 @@ struct SidebarView: View {
         ) { collection in
             Button("削除", role: .destructive) {
                 collectionToDelete = nil
+                slideshow.stop()
                 Task { await library.deleteCollection(collection) }
             }
             Button("キャンセル", role: .cancel) {

@@ -50,4 +50,9 @@ enum AppSettings {
     static let librarySortOrderKey = "librarySortOrder"
     /// コレクションごとの並び順（キーはコレクションIDの文字列）。
     static let collectionSortOrdersKey = "collectionSortOrders"
+
+    /// スライドショーの既定値。
+    static let slideshowIntervalSecondsKey = "slideshowIntervalSeconds"
+    static let slideshowEndBehaviorKey = "slideshowEndBehavior"
+    static let slideshowShuffleKey = "slideshowShuffle"
 }

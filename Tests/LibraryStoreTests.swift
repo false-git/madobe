@@ -205,6 +205,37 @@ struct LibraryStoreTests {
         try? store.database?.pool.close()
     }
 
+    @Test("nextCollectionID wraps in sidebar order")
+    @MainActor
+    func nextCollectionWraps() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-next-collection-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+
+        let createdFirst = await store.createCollection(name: "A")
+        let createdSecond = await store.createCollection(name: "B")
+        let first = try #require(createdFirst)
+        let second = try #require(createdSecond)
+        let firstID = try #require(first.id)
+        let secondID = try #require(second.id)
+
+        store.filter = .collection(firstID)
+        #expect(store.nextCollectionID() == secondID)
+
+        store.filter = .collection(secondID)
+        #expect(store.nextCollectionID() == firstID)
+
+        store.filter = .all
+        #expect(store.nextCollectionID() == nil)
+
+        try? store.database?.pool.close()
+    }
+
     @Test("an offline folder keeps items but makes their source unavailable")
     @MainActor
     func offlineFolderKeepsItems() async throws {

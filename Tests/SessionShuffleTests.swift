@@ -94,15 +94,15 @@ struct SortPersistenceTests {
         await store.setSortOrder(.fileDate)
         #expect(defaults.dictionary(forKey: AppSettings.collectionSortOrdersKey) != nil)
 
-        store.selectFilter(.all)
+        await store.applyFilter(.all)
         #expect(store.sortOrder == .rating)
 
-        store.selectFilter(.collection(collectionID))
+        await store.applyFilter(.collection(collectionID))
         #expect(store.sortOrder == .fileDate)
         #expect(store.availableSortOrders.first == .manual)
         #expect(store.isSortEnabled)
 
-        store.selectFilter(.recentlyAdded)
+        await store.applyFilter(.recentlyAdded)
         #expect(store.isSortEnabled == false)
 
         try? store.database?.pool.close()

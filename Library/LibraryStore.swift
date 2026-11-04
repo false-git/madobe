@@ -116,6 +116,10 @@ final class LibraryStore {
     // MARK: - Items and folders
 
     func selectFilter(_ newFilter: LibraryFilter) {
+        Task { await applyFilter(newFilter) }
+    }
+
+    func applyFilter(_ newFilter: LibraryFilter) async {
         guard filter != newFilter else { return }
         filter = newFilter
         selection = .empty
@@ -126,7 +130,18 @@ final class LibraryStore {
             sortOrder = librarySortOrder
         }
 
-        Task { await reloadItems() }
+        await reloadItems()
+    }
+
+    /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
+    func nextCollectionID() -> Int64? {
+        guard case .collection(let currentID) = filter,
+              !collections.isEmpty,
+              let index = collections.firstIndex(where: { $0.id == currentID }) else {
+            return nil
+        }
+        let nextIndex = (index + 1) % collections.count
+        return collections[nextIndex].id
     }
 
     var isSortEnabled: Bool {
