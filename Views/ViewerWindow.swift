@@ -13,6 +13,9 @@ struct ViewerWindow: View {
     @State private var isLoading = false
     @State private var navigationStart: ContinuousClock.Instant?
     @State private var navigationInterval: OSSignpostIntervalState?
+    @State private var isFullScreen = false
+    @State private var modeBeforeFullScreen: ImageDisplayMode?
+    @State private var showsOverlayBeforeFullScreen: Bool?
 
     private var currentIndex: Int? {
         guard !browser.imageURLs.isEmpty else { return nil }
@@ -52,13 +55,16 @@ struct ViewerWindow: View {
                 content(size: proxy.size)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                WindowFullScreenObserver(isFullScreen: $isFullScreen)
+            }
             .overlay(alignment: .top) {
-                if viewer.showsOverlay {
+                if viewer.showsOverlay && !isFullScreen {
                     topBar
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewer.showsOverlay {
+                if viewer.showsOverlay && !isFullScreen {
                     bottomBar
                 }
             }
@@ -73,6 +79,24 @@ struct ViewerWindow: View {
         .preferredColorScheme(.dark)
         .onChange(of: browser.imageURLs) { _, urls in
             viewer.index = urls.isEmpty ? 0 : min(viewer.index, urls.count - 1)
+        }
+        .onChange(of: isFullScreen) { _, fullScreen in
+            if fullScreen {
+                // フルスクリーン中は画像だけを見せる。解除時に元へ戻すため状態を保存する。
+                modeBeforeFullScreen = viewer.mode
+                showsOverlayBeforeFullScreen = viewer.showsOverlay
+                viewer.mode = .fit
+                viewer.showsOverlay = false
+            } else {
+                if let modeBeforeFullScreen {
+                    viewer.mode = modeBeforeFullScreen
+                }
+                if let showsOverlayBeforeFullScreen {
+                    viewer.showsOverlay = showsOverlayBeforeFullScreen
+                }
+                modeBeforeFullScreen = nil
+                showsOverlayBeforeFullScreen = nil
+            }
         }
         .onDisappear {
             finishNavigationMeasurement(url: nil)
@@ -152,6 +176,15 @@ struct ViewerWindow: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 220)
+
+            Button {
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.white.opacity(0.85))
+            .help("フルスクリーン (⌃⌘F)")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -254,6 +287,18 @@ struct ViewerWindow: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // ⌃⌘F: ウィンドウのフルスクリーン切替。キーを消費している間に
+        // 標準メニューのショートカットへ届かなくなるため、ここで処理する。
+        if event.keyCode == 3,
+           modifiers.contains(.control),
+           modifiers.contains(.command),
+           !modifiers.contains(.option) {
+            NSApp.keyWindow?.toggleFullScreen(nil)
+            return true
+        }
+
         switch event.keyCode {
         case 123: // ←
             step(-1)
@@ -262,13 +307,23 @@ struct ViewerWindow: View {
             step(1)
             return true
         case 53: // Esc
-            dismissWindow(id: "viewer")
+            if isFullScreen {
+                // フルスクリーン中はウィンドウを閉じず、全画面を解除する。
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            } else {
+                dismissWindow(id: "viewer")
+            }
             return true
         default:
             break
         }
 
         guard let characters = event.charactersIgnoringModifiers?.lowercased() else {
+            return false
+        }
+
+        // ⌘・⌃・⌥ 付きの文字キーはメニューなどへ渡す。
+        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
             return false
         }
 
