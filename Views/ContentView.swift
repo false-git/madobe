@@ -1,98 +1,128 @@
 import SwiftUI
 
 struct ContentView: View {
-    @Environment(BrowserState.self) private var browser
+    @Environment(LibraryStore.self) private var library
     @Environment(ViewerState.self) private var viewer
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            content
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 300)
+        } content: {
+            LibraryGridView { item in
+                library.select(item)
+                viewer.currentImageID = item.id
+                openWindow(id: "viewer")
+            }
+            .navigationSplitViewColumnWidth(min: 420, ideal: 820)
+            .toolbar { toolbar }
+        } detail: {
+            InspectorView()
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         }
-        .frame(minWidth: 640, minHeight: 480)
+        .frame(minWidth: 900, minHeight: 560)
         .task {
-            await ThumbnailPruner.shared.pruneIfNeeded()
+            await library.start()
+        }
+        .overlay(alignment: .top) {
+            banners
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Button("フォルダを開く…") {
-                browser.chooseFolder()
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                library.chooseFolders()
+            } label: {
+                Label("フォルダを登録", systemImage: "folder.badge.plus")
             }
+            .help("フォルダを登録 (⌘O)")
 
-            if let folderURL = browser.folderURL {
-                Text(folderURL.path)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            Button {
+                library.rescanAll()
+            } label: {
+                Label("再スキャン", systemImage: "arrow.clockwise")
             }
+            .help("再スキャン (⌘R)")
+            .disabled(library.folders.isEmpty || library.isScanning)
 
-            Spacer()
-
-            if browser.isLoading {
+            if library.isScanning {
                 ProgressView()
                     .controlSize(.small)
-            }
-
-            if !browser.imageURLs.isEmpty {
-                Text("\(browser.imageURLs.count) 枚")
-                    .font(.callout)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                Button("中止") {
+                    library.cancelScan()
+                }
             }
 
             Slider(
                 value: Binding(
-                    get: { browser.cellWidth },
-                    set: { browser.setCellWidth($0) }
+                    get: { library.cellWidth },
+                    set: { library.setCellWidth($0) }
                 ),
                 in: AppSettings.minGridCellWidth...AppSettings.maxGridCellWidth
             )
-            .frame(width: 120)
+            .frame(width: 100)
             .help("サムネイルの大きさ")
+
+            Text("\(library.items.count) 枚")
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
-        .padding(12)
     }
 
     @ViewBuilder
-    private var content: some View {
-        if let errorMessage = browser.errorMessage {
-            ContentUnavailableView(
-                "フォルダを読み込めません",
-                systemImage: "exclamationmark.triangle",
-                description: Text(errorMessage)
+    private var banners: some View {
+        if let openError = library.openError {
+            banner(
+                title: "ライブラリDBを開けません",
+                message: openError,
+                showsDismiss: false
             )
-        } else if browser.folderURL == nil {
-            ContentUnavailableView(
-                "フォルダが選択されていません",
-                systemImage: "photo.on.rectangle.angled",
-                description: Text("画像を含むフォルダを開いてください。")
+        } else if let errorMessage = library.errorMessage {
+            banner(
+                title: "エラー",
+                message: errorMessage,
+                showsDismiss: true
             )
-        } else if browser.imageURLs.isEmpty {
-            if browser.isLoading {
-                ProgressView("読み込み中…")
-            } else {
-                ContentUnavailableView(
-                    "画像がありません",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("対応形式（PNG / JPEG / WebP / HEIC / GIF）の画像が見つかりませんでした。")
-                )
+        }
+    }
+
+    private func banner(title: String, message: String, showsDismiss: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .fontWeight(.medium)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
             }
-        } else {
-            ThumbnailGrid(urls: browser.imageURLs, cellWidth: CGFloat(browser.cellWidth)) { index in
-                viewer.index = index
-                openWindow(id: "viewer")
+
+            Spacer()
+
+            if showsDismiss {
+                Button("閉じる") {
+                    library.clearError()
+                }
+                .controlSize(.small)
             }
         }
+        .font(.callout)
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
     }
 }
 
 #Preview {
     ContentView()
-        .environment(BrowserState())
+        .environment(LibraryStore.preview)
         .environment(ViewerState())
 }

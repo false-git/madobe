@@ -1,13 +1,19 @@
 import CoreGraphics
 import Foundation
 
+/// 表示用デコードの要求。同一性は内容ハッシュ、デコードにはsource URLを使う。
+struct ImageRequest: Sendable, Equatable {
+    let identity: String
+    let sourceURL: URL?
+    let pixelSize: CGSize
+}
+
 /// 表示用デコード画像のメモリキャッシュと先読みの窓口（SPEC §8.2）。
 /// 同じキーの同時リクエストは1つのデコードに集約する。
 actor ImageCache {
     static let shared = ImageCache()
 
     private let memory = NSCache<NSString, DecodedImage>()
-    private var pixelSizes: [String: CGSize] = [:]
     private var inFlight: [String: Task<DecodedImage?, Never>] = [:]
 
     private init() {
@@ -15,26 +21,26 @@ actor ImageCache {
     }
 
     /// 表示先サイズに合った解像度でデコードする。`displaySize` はポイント単位。
+    /// メモリキャッシュにあれば、source URLがなくても返す（オフライン時の再表示用）。
     func image(
-        for url: URL,
+        for request: ImageRequest,
         displaySize: CGSize,
         scale: CGFloat,
         mode: ImageDisplayMode,
         priority: TaskPriority = .userInitiated
     ) async -> DecodedImage? {
         guard displaySize.width > 0, displaySize.height > 0,
-              let fingerprint = FileFingerprint.make(for: url),
-              let imagePixelSize = await pixelSize(for: url, fingerprint: fingerprint) else {
+              request.pixelSize.width > 0, request.pixelSize.height > 0 else {
             return nil
         }
 
         let maxPixelSize = Self.maxPixelSize(
-            imagePixelSize: imagePixelSize,
+            imagePixelSize: request.pixelSize,
             displaySize: displaySize,
             scale: scale,
             mode: mode
         )
-        let key = maxPixelSize.map { "\(fingerprint)_\($0)" } ?? "\(fingerprint)_full"
+        let key = maxPixelSize.map { "\(request.identity)_\($0)" } ?? "\(request.identity)_full"
 
         if let cached = memory.object(forKey: key as NSString) {
             return cached
@@ -43,11 +49,15 @@ actor ImageCache {
             return await existing.value
         }
 
+        guard let sourceURL = request.sourceURL else {
+            return nil
+        }
+
         let task = Task.detached(priority: priority) { () -> DecodedImage? in
             if let maxPixelSize {
-                ImageDecoder.downsample(url: url, maxPixelSize: maxPixelSize)
+                ImageDecoder.downsample(url: sourceURL, maxPixelSize: maxPixelSize)
             } else {
-                ImageDecoder.fullDecode(url: url)
+                ImageDecoder.fullDecode(url: sourceURL)
             }
         }
         inFlight[key] = task
@@ -63,16 +73,16 @@ actor ImageCache {
 
     /// 先読み。表示中画像より低い優先度で、複数枚を並列にデコードする。
     func prefetch(
-        _ urls: [URL],
+        _ requests: [ImageRequest],
         displaySize: CGSize,
         scale: CGFloat,
         mode: ImageDisplayMode
     ) async {
         await withTaskGroup(of: Void.self) { group in
-            for url in urls {
+            for request in requests {
                 group.addTask {
                     _ = await self.image(
-                        for: url,
+                        for: request,
                         displaySize: displaySize,
                         scale: scale,
                         mode: mode,
@@ -81,24 +91,6 @@ actor ImageCache {
                 }
             }
         }
-    }
-
-    private func pixelSize(for url: URL, fingerprint: String) async -> CGSize? {
-        if let cached = pixelSizes[fingerprint] {
-            return cached
-        }
-
-        let size = await Task.detached(priority: .utility) {
-            ImageDecoder.pixelSize(for: url)
-        }.value
-
-        if let size {
-            if pixelSizes.count > 5_000 {
-                pixelSizes.removeAll(keepingCapacity: true)
-            }
-            pixelSizes[fingerprint] = size
-        }
-        return size
     }
 
     /// 表示モードごとに、画面に出る解像度を超えない最大ピクセル長を求める。

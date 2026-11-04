@@ -1,41 +1,55 @@
+import AppKit
 import SwiftUI
 
 @main
 struct MadobeApp: App {
-    @State private var browser = BrowserState()
+    @State private var library = LibraryStore()
     @State private var viewer = ViewerState()
+
+    init() {
+        // このアプリはウィンドウタブを使わない。標準の「Tab Barを表示」も不要。
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environment(browser)
+                .environment(library)
                 .environment(viewer)
         }
         .defaultSize(width: 1_200, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("フォルダを開く…") {
-                    browser.chooseFolder()
+                Button("フォルダを登録…") {
+                    library.chooseFolders()
                 }
                 .keyboardShortcut("o", modifiers: .command)
             }
 
-            CommandMenu("表示") {
+            CommandGroup(after: .sidebar) {
                 Button("サムネイルを大きく") {
-                    browser.increaseGridSize()
+                    library.increaseGridSize()
                 }
                 .keyboardShortcut("+", modifiers: .command)
 
                 Button("サムネイルを小さく") {
-                    browser.decreaseGridSize()
+                    library.decreaseGridSize()
                 }
                 .keyboardShortcut("-", modifiers: .command)
+            }
+
+            CommandMenu("ライブラリ") {
+                Button("再スキャン") {
+                    library.rescanAll()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(library.folders.isEmpty || library.isScanning)
             }
         }
 
         Window("ビューア", id: "viewer") {
             ViewerWindow()
-                .environment(browser)
+                .environment(library)
                 .environment(viewer)
         }
         .defaultSize(width: 1_200, height: 800)

@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 @Observable
 final class ViewerState {
-    var index = 0
+    var currentImageID: Int64?
     var mode: ImageDisplayMode = .fit
     var showsOverlay = true
 }

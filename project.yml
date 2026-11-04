@@ -12,11 +12,17 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "27.0"
+    DEVELOPMENT_LANGUAGE: ja
     ENABLE_HARDENED_RUNTIME: NO
     ENABLE_APP_SANDBOX: NO
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
     DEAD_CODE_STRIPPING: YES
+
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    exactVersion: 7.12.0
 
 targets:
   Madobe:
@@ -33,12 +39,16 @@ targets:
       - path: Settings
         excludes: [".gitkeep"]
       - path: Scanner
+      - path: Library
       - path: Database
         excludes: [".gitkeep"]
       - path: Metadata
         excludes: [".gitkeep"]
       - path: Slideshow
         excludes: [".gitkeep"]
+    dependencies:
+      - package: GRDB
+        product: GRDB
     settings:
       base:
         PRODUCT_NAME: Madobe
@@ -51,6 +61,40 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
 
+  MadobeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Madobe
+      - package: GRDB
+        product: GRDB
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.wizard-limit.madobe.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Madobe.app/Contents/MacOS/Madobe"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  MadobeBench:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Database
+        excludes: [".gitkeep"]
+      - path: Scanner
+      - path: Library/LibraryFilter.swift
+      - path: Library/LibraryItem.swift
+      - path: Tools/library-benchmark.swift
+    dependencies:
+      - package: GRDB
+        product: GRDB
+    settings:
+      base:
+        PRODUCT_NAME: MadobeBench
+        GENERATE_INFOPLIST_FILE: NO
+
 schemes:
   Madobe:
     build:
@@ -58,5 +102,18 @@ schemes:
         Madobe: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - MadobeTests
+    archive:
+      config: Release
+
+  MadobeBench:
+    build:
+      targets:
+        MadobeBench: all
+    run:
+      config: Release
     archive:
       config: Release

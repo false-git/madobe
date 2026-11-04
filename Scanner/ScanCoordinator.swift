@@ -1,0 +1,397 @@
+import Foundation
+
+enum ScanCoordinatorError: Error, LocalizedError, Sendable {
+    case folderNotPersisted(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .folderNotPersisted(let path):
+            return "DBに登録されていないフォルダです: \(path)"
+        }
+    }
+}
+
+/// 登録フォルダ1つを走査する。
+/// 高速パス（path + size + mtime）、内容ハッシュ、missing、移動の統合まで行う。
+struct ScanCoordinator: Sendable {
+    typealias WalkProvider = @Sendable (URL) -> AsyncThrowingStream<FolderWalkEvent, Error>
+
+    /// URLResourceValues と getattrlistbulk で mtime の表現が微妙に違うため、
+    /// 高速パスでは1ms未満の差を同一とみなす。
+    private static let mtimeTolerance = 0.001
+
+    let database: LibraryDatabase
+    let walkProvider: WalkProvider
+    let concurrencyOverride: Int?
+    let allowsMassMissing: Bool
+
+    init(
+        database: LibraryDatabase,
+        walker: FolderWalker = FolderWalker(strategy: ScanSettings.walkerStrategy),
+        concurrency: Int? = nil,
+        allowsMassMissing: Bool = false
+    ) {
+        self.init(
+            database: database,
+            walkProvider: { walker.walk(folder: $0) },
+            concurrency: concurrency,
+            allowsMassMissing: allowsMassMissing
+        )
+    }
+
+    init(
+        database: LibraryDatabase,
+        walkProvider: @escaping WalkProvider,
+        concurrency: Int? = nil,
+        allowsMassMissing: Bool = false
+    ) {
+        self.database = database
+        self.walkProvider = walkProvider
+        self.concurrencyOverride = concurrency
+        self.allowsMassMissing = allowsMassMissing
+    }
+
+    func scan(folder: FolderRecord) -> AsyncThrowingStream<ScanCoordinatorEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task(priority: .utility) {
+                guard let folderID = folder.id else {
+                    continuation.finish(throwing: ScanCoordinatorError.folderNotPersisted(folder.path))
+                    return
+                }
+
+                let clock = ContinuousClock()
+                let totalStart = clock.now
+                var summary = ScanSummary()
+                var progress = ScanProgress(phase: .enumerating)
+                let folderURL = URL(fileURLWithPath: folder.path, isDirectory: true)
+                let concurrency = concurrencyOverride ?? ScanSettings.hashConcurrency(for: folderURL)
+                let batchSize = ScanSettings.batchSize(for: concurrency)
+
+                let existingFiles: [ExistingFileRecord]
+                do {
+                    existingFiles = try await database.fetchFiles(folderID: folderID)
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
+                }
+                let existingByPath = Dictionary(
+                    uniqueKeysWithValues: existingFiles.map { ($0.path, $0) }
+                )
+
+                var seenPaths = Set<String>()
+                var unchangedActions: [ScanFileAction] = []
+                var pendingFiles: [ScannedFile] = []
+                var walkSummary: FolderWalkSummary?
+
+                func updateProgress() {
+                    progress.filesSeen = summary.filesSeen
+                    progress.filesHashed = summary.filesHashed
+                    progress.unchangedFiles = summary.unchangedFiles
+                    progress.updatedFiles = summary.updatedFiles
+                    progress.relinkedFiles = summary.relinkedFiles
+                    progress.insertedImages = summary.insertedImages
+                    progress.insertedFiles = summary.insertedFiles
+                    progress.duplicateContents = summary.duplicateContents
+                    progress.missingFiles = summary.missingFiles
+                    progress.movedFiles = summary.movedFiles
+                    progress.errorCount = summary.errorCount
+                }
+
+                func flush() async throws {
+                    let unchanged = unchangedActions
+                    unchangedActions.removeAll(keepingCapacity: true)
+                    let pending = pendingFiles
+                    pendingFiles.removeAll(keepingCapacity: true)
+
+                    guard !unchanged.isEmpty || !pending.isEmpty else { return }
+
+                    var actions = unchanged
+
+                    if !pending.isEmpty {
+                        progress.phase = .hashing
+                        continuation.yield(.progress(progress))
+
+                        let outcome = await Self.prepare(pending, concurrency: concurrency)
+                        summary.hashWorkDuration += outcome.hashDuration
+                        summary.errorCount += outcome.failures.count
+                        summary.filesHashed += outcome.prepared.count
+                        progress.filesHashed = summary.filesHashed
+                        progress.errorCount = summary.errorCount
+
+                        for prepared in outcome.prepared {
+                            let insert = prepared.insert(folderID: folderID)
+                            if let existing = existingByPath[prepared.file.path] {
+                                actions.append(.updated(fileID: existing.fileID, file: insert))
+                            } else {
+                                actions.append(.inserted(insert))
+                            }
+                        }
+                    }
+
+                    progress.phase = .writing
+                    continuation.yield(.progress(progress))
+
+                    let writeStart = clock.now
+                    let applied = try await database.applyScanBatch(actions)
+                    summary.writeDuration += writeStart.duration(to: clock.now)
+                    summary.unchangedFiles += applied.unchangedFiles
+                    summary.updatedFiles += applied.updatedFiles
+                    summary.relinkedFiles += applied.relinkedFiles
+                    summary.insertedImages += applied.insertedImages
+                    summary.insertedFiles += applied.insertedFiles
+                    summary.duplicateContents += applied.duplicateContents
+                    summary.newFileIDs.append(contentsOf: applied.insertedFileIDs)
+
+                    progress.phase = .enumerating
+                    updateProgress()
+                    continuation.yield(.progress(progress))
+                }
+
+                do {
+                    for try await event in walkProvider(folderURL) {
+                        try Task.checkCancellation()
+
+                        switch event {
+                        case .file(let file):
+                            summary.filesSeen += 1
+                            seenPaths.insert(file.path)
+                            progress.currentPath = file.path
+
+                            if let existing = existingByPath[file.path],
+                               existing.size == file.size,
+                               abs(existing.mtime - file.mtime) < Self.mtimeTolerance {
+                                if existing.isMissing {
+                                    unchangedActions.append(.unchanged(
+                                        fileID: existing.fileID,
+                                        folderID: folderID
+                                    ))
+                                } else {
+                                    summary.unchangedFiles += 1
+                                }
+                            } else {
+                                pendingFiles.append(file)
+                            }
+
+                            updateProgress()
+                            if unchangedActions.count + pendingFiles.count >= batchSize {
+                                try await flush()
+                            } else {
+                                continuation.yield(.progress(progress))
+                            }
+
+                        case .completed(let value):
+                            walkSummary = value
+                            summary.enumerateDuration = value.duration
+                            summary.errorCount += value.errorCount
+                            summary.cancelled = !value.completed
+                            progress.errorCount = summary.errorCount
+                        }
+                    }
+
+                    try await flush()
+                } catch is CancellationError {
+                    summary.cancelled = true
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
+                }
+
+                do {
+                    let enumerationCompleted = walkSummary?.completed == true
+                    let enumerationClean = (walkSummary?.errorCount ?? 1) == 0
+                    let canMarkMissing = enumerationCompleted && enumerationClean && !summary.cancelled
+
+                    if canMarkMissing {
+                        progress.phase = .missing
+                        updateProgress()
+                        continuation.yield(.progress(progress))
+
+                        let missingCandidates = existingFiles.filter {
+                            !$0.isMissing && !seenPaths.contains($0.path)
+                        }
+                        let liveCount = existingFiles.filter { !$0.isMissing }.count
+
+                        if !allowsMassMissing,
+                           liveCount >= 50,
+                           missingCandidates.count * 2 >= liveCount {
+                            summary.missingSkippedForSafety = true
+                        } else {
+                            summary.missingFiles = try await database.markFilesMissing(
+                                missingCandidates.map(\.fileID)
+                            )
+                        }
+                        progress.missingFiles = summary.missingFiles
+                    } else {
+                        summary.missingSkippedForIncompleteScan = true
+                    }
+
+                    progress.phase = .reconciling
+                    updateProgress()
+                    continuation.yield(.progress(progress))
+
+                    if !summary.newFileIDs.isEmpty {
+                        summary.movedFiles = try await database.coalesceMoves(
+                            newFileIDs: summary.newFileIDs
+                        )
+                        progress.movedFiles = summary.movedFiles
+                    }
+
+                    if !summary.cancelled {
+                        if canMarkMissing {
+                            let errorMessage = summary.missingSkippedForSafety
+                                ? "大量のファイルが見つかりません。NASの接続を確認してください。"
+                                : nil
+                            try await database.updateFolderScanStatus(
+                                folderID: folderID,
+                                lastScannedAt: ISO8601Timestamp.now(),
+                                error: errorMessage
+                            )
+                        } else {
+                            try await database.updateFolderScanStatus(
+                                folderID: folderID,
+                                lastScannedAt: folder.lastScannedAt,
+                                error: "走査を完了できませんでした。missing判定は行っていません。"
+                            )
+                        }
+                    }
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
+                }
+
+                summary.totalDuration = totalStart.duration(to: clock.now)
+                progress.phase = .finished
+                progress.currentPath = nil
+                updateProgress()
+                continuation.yield(.progress(progress))
+                continuation.yield(.completed(summary))
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    // MARK: - Preparation
+
+    private struct PreparedScanFile: Sendable {
+        let file: ScannedFile
+        let sha256: String
+        let width: Int
+        let height: Int
+        let format: String
+        let stat: FileStat
+
+        func insert(folderID: Int64) -> ScanFileInsert {
+            ScanFileInsert(
+                folderID: folderID,
+                path: file.path,
+                fileName: file.fileName,
+                size: stat.size,
+                mtime: stat.mtime,
+                sortKey: file.sortKey,
+                sha256: sha256,
+                width: width,
+                height: height,
+                format: format
+            )
+        }
+    }
+
+    private struct PrepareFailure: Sendable {
+        let path: String
+        let reason: String
+    }
+
+    private struct PrepareBatchOutcome: Sendable {
+        var prepared: [PreparedScanFile] = []
+        var failures: [PrepareFailure] = []
+        var hashDuration: Duration = .zero
+    }
+
+    private enum PrepareOutcome: Sendable {
+        case success(PreparedScanFile, Duration)
+        case failure(PrepareFailure, Duration)
+    }
+
+    private static func prepare(
+        _ files: [ScannedFile],
+        concurrency: Int
+    ) async -> PrepareBatchOutcome {
+        var outcome = PrepareBatchOutcome()
+        var index = 0
+
+        while index < files.count {
+            let end = min(index + concurrency, files.count)
+            let chunk = Array(files[index..<end])
+
+            await withTaskGroup(of: PrepareOutcome.self) { group in
+                for file in chunk {
+                    group.addTask {
+                        Self.prepareOne(file)
+                    }
+                }
+
+                for await result in group {
+                    switch result {
+                    case .success(let prepared, let duration):
+                        outcome.prepared.append(prepared)
+                        outcome.hashDuration += duration
+                    case .failure(let failure, let duration):
+                        outcome.failures.append(failure)
+                        outcome.hashDuration += duration
+                    }
+                }
+            }
+
+            index = end
+        }
+
+        return outcome
+    }
+
+    private static func prepareOne(_ file: ScannedFile) -> PrepareOutcome {
+        let start = ContinuousClock.now
+
+        for _ in 0..<2 {
+            do {
+                let hash = try ContentHasher.hash(url: file.url)
+                guard let properties = ImagePropertiesReader.read(url: file.url) else {
+                    return .failure(
+                        PrepareFailure(path: file.path, reason: "画像を読み込めません"),
+                        start.duration(to: .now)
+                    )
+                }
+
+                let after = try FileStat.read(at: file.url)
+                guard after == hash.stat else {
+                    continue
+                }
+
+                let prepared = PreparedScanFile(
+                    file: file,
+                    sha256: hash.sha256,
+                    width: properties.width,
+                    height: properties.height,
+                    format: properties.format,
+                    stat: after
+                )
+                return .success(prepared, start.duration(to: .now))
+            } catch ContentHasherError.fileChanged {
+                continue
+            } catch {
+                return .failure(
+                    PrepareFailure(path: file.path, reason: error.localizedDescription),
+                    start.duration(to: .now)
+                )
+            }
+        }
+
+        return .failure(
+            PrepareFailure(path: file.path, reason: "読み取り中にファイルが変更されました"),
+            start.duration(to: .now)
+        )
+    }
+}

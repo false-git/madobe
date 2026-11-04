@@ -1,0 +1,173 @@
+import SwiftUI
+
+struct SidebarView: View {
+    @Environment(LibraryStore.self) private var library
+    @State private var folderToRemove: FolderRecord?
+
+    var body: some View {
+        List(selection: Binding<LibraryFilter?>(
+            get: { library.filter },
+            set: { value in
+                if let value {
+                    library.selectFilter(value)
+                }
+            }
+        )) {
+            Section("ライブラリ") {
+                filterRow("すべて", systemImage: "photo.on.rectangle.angled", filter: .all)
+                filterRow("お気に入り", systemImage: "heart", filter: .favorites)
+                filterRow("★4以上", systemImage: "star", filter: .ratingAtLeast(4))
+                filterRow("最近追加", systemImage: "clock", filter: .recentlyAdded)
+                filterRow("最近見た", systemImage: "clock.arrow.circlepath", filter: .recentlyViewed)
+                filterRow("実体なし", systemImage: "photo.badge.exclamationmark", filter: .missing)
+            }
+
+            Section("フォルダ") {
+                ForEach(library.folders) { folder in
+                    if let id = folder.id {
+                        folderRow(folder, id: id)
+                            .tag(LibraryFilter.folder(id) as LibraryFilter?)
+                    }
+                }
+            }
+
+            Section("タグ") {
+                ForEach(library.tags) { tag in
+                    if let id = tag.id {
+                        filterRow(tag.name, systemImage: "tag", filter: .tag(id))
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            scanStatus
+        }
+        .confirmationDialog(
+            "フォルダを登録解除しますか？",
+            isPresented: Binding(
+                get: { folderToRemove != nil },
+                set: { if !$0 { folderToRemove = nil } }
+            ),
+            presenting: folderToRemove
+        ) { folder in
+            Button("登録解除", role: .destructive) {
+                folderToRemove = nil
+                Task { await library.removeFolder(folder) }
+            }
+            Button("キャンセル", role: .cancel) {
+                folderToRemove = nil
+            }
+        } message: { _ in
+            Text("画像と評価は残ります。")
+        }
+    }
+
+    private func filterRow(
+        _ title: String,
+        systemImage: String,
+        filter: LibraryFilter
+    ) -> some View {
+        HStack(spacing: 6) {
+            Label(title, systemImage: systemImage)
+                .lineLimit(1)
+            Spacer()
+            Text("\(library.count(for: filter))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .tag(filter as LibraryFilter?)
+    }
+
+    private func folderRow(_ folder: FolderRecord, id: Int64) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(displayName(for: folder))
+                    .lineLimit(1)
+
+                if folder.lastScanError != nil {
+                    Text("要確認")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Spacer()
+
+            Text("\(library.count(for: .folder(id)))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+            if library.unreachableFolderIDs.contains(id) {
+                Image(systemName: "wifi.slash")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .contextMenu {
+            Button("登録解除", role: .destructive) {
+                folderToRemove = folder
+            }
+            Button("このフォルダを再スキャン") {
+                library.rescan(folder)
+            }
+            .disabled(library.isScanning)
+        }
+        .help(helpText(for: folder))
+    }
+
+    @ViewBuilder
+    private var scanStatus: some View {
+        if library.isScanning {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("スキャン中")
+                        .font(.callout)
+                    Spacer()
+                    Button("中止") {
+                        library.cancelScan()
+                    }
+                    .controlSize(.small)
+                }
+
+                if let progress = library.scanProgress {
+                    Text("\(phaseLabel(progress.phase)): \(progress.filesSeen) 枚を確認 / \(progress.filesHashed) 枚を解析")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .padding(10)
+            .background(.bar)
+        }
+    }
+
+    private func displayName(for folder: FolderRecord) -> String {
+        folder.label ?? URL(fileURLWithPath: folder.path, isDirectory: true).lastPathComponent
+    }
+
+    private func helpText(for folder: FolderRecord) -> String {
+        var lines = [folder.path]
+        if let error = folder.lastScanError {
+            lines.append(error)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func phaseLabel(_ phase: ScanProgress.Phase) -> String {
+        switch phase {
+        case .enumerating: return "列挙"
+        case .hashing: return "解析"
+        case .writing: return "登録"
+        case .missing: return "消失確認"
+        case .reconciling: return "移動の整理"
+        case .finished: return "完了"
+        }
+    }
+}

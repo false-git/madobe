@@ -1,42 +1,66 @@
 import Foundation
 
-/// サムネイル取得の窓口。メモリキャッシュ → ディスクキャッシュ → 生成、の順で解決する。
-///
-/// M1では内容ハッシュがまだ無いため、キャッシュキーは
-/// 「正規化パス + size + mtime」のSHA-256で代用する（M2で内容ハッシュへ移行）。
+/// サムネイル取得の窓口。メモリキャッシュ → v2ディスクキャッシュ → 旧キー移行 → 生成、の順で解決する。
 final class ThumbnailStore: @unchecked Sendable {
     static let shared = ThumbnailStore()
 
     private let memory: NSCache<NSString, NSData>
+    private let disk: ThumbnailDiskCache
 
-    private init() {
+    init(disk: ThumbnailDiskCache = .shared) {
         let cache = NSCache<NSString, NSData>()
         cache.totalCostLimit = AppSettings.thumbnailMemoryCacheLimitBytes
         cache.countLimit = 2_000
-        memory = cache
+        self.memory = cache
+        self.disk = disk
     }
 
-    func thumbnailData(for url: URL, size: ThumbnailSize) async -> Data? {
-        guard let fingerprint = FileFingerprint.make(for: url) else { return nil }
-        let memoryKey = "\(fingerprint)_\(size.longEdge)" as NSString
+    func thumbnailData(
+        identity: String,
+        sourceURL: URL?,
+        sourcePath: String?,
+        sourceSize: Int64?,
+        sourceMTime: Double?,
+        size: ThumbnailSize,
+        isSourceAvailable: Bool
+    ) async -> Data? {
+        let memoryKey = "\(identity)_\(size.longEdge)" as NSString
 
         if let cached = memory.object(forKey: memoryKey) {
             return cached as Data
         }
 
-        if let diskData = await ThumbnailDiskCache.shared.data(for: fingerprint, size: size) {
+        if let diskData = await disk.data(for: identity, size: size) {
             memory.setObject(diskData as NSData, forKey: memoryKey, cost: diskData.count)
             return diskData
         }
 
+        if let sourcePath, let sourceSize, let sourceMTime {
+            let legacyKey = LegacyThumbnailKey.make(
+                path: sourcePath,
+                size: sourceSize,
+                mtime: sourceMTime
+            )
+            await disk.migrateLegacy(legacyKey: legacyKey, sha256: identity, size: size)
+
+            if let migrated = await disk.data(for: identity, size: size) {
+                memory.setObject(migrated as NSData, forKey: memoryKey, cost: migrated.count)
+                return migrated
+            }
+        }
+
+        guard isSourceAvailable, let sourceURL else {
+            return nil
+        }
+
         let generated = await Task.detached(priority: .userInitiated) {
-            ThumbnailGenerator.generateJPEG(for: url, longEdge: size.longEdge)
+            ThumbnailGenerator.generateJPEG(for: sourceURL, longEdge: size.longEdge)
         }.value
 
         guard let data = generated else { return nil }
 
         memory.setObject(data as NSData, forKey: memoryKey, cost: data.count)
-        await ThumbnailDiskCache.shared.store(data, fingerprint: fingerprint, size: size)
+        await disk.store(data, sha256: identity, size: size)
         await ThumbnailPruner.shared.noteWrite()
         return data
     }

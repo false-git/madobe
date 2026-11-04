@@ -1,0 +1,168 @@
+import AppKit
+import SwiftUI
+
+struct InspectorView: View {
+    @Environment(LibraryStore.self) private var library
+
+    @State private var preview: NSImage?
+
+    var body: some View {
+        Group {
+            if let item = library.selectedItem {
+                inspector(for: item)
+            } else {
+                ContentUnavailableView(
+                    "画像を選択",
+                    systemImage: "photo",
+                    description: Text("グリッドの画像を選択すると情報が表示されます。")
+                )
+            }
+        }
+        .navigationTitle("インスペクタ")
+    }
+
+    private func inspector(for item: LibraryItem) -> some View {
+        let sourceAvailable = library.isSourceAvailable(item)
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                previewView(for: item, sourceAvailable: sourceAvailable)
+
+                Text(fileName(for: item))
+                    .font(.headline)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+
+                HStack(spacing: 4) {
+                    ForEach(1...5, id: \.self) { star in
+                        Button {
+                            Task {
+                                let rating = star == item.rating ? 0 : star
+                                await library.setRating(rating, for: item.imageID)
+                            }
+                        } label: {
+                            Image(systemName: star <= item.rating ? "star.fill" : "star")
+                                .foregroundStyle(star <= item.rating ? Color.yellow : Color.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("★\(star)")
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task {
+                            await library.toggleFavorite(for: item.imageID)
+                        }
+                    } label: {
+                        Image(systemName: item.isFavorite ? "heart.fill" : "heart")
+                            .foregroundStyle(item.isFavorite ? Color.pink : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(item.isFavorite ? "お気に入りから外す" : "お気に入りに追加")
+                }
+
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
+                    detailRow("寸法", "\(item.width) × \(item.height)")
+                    detailRow("形式", item.format.uppercased())
+                    detailRow("状態", statusLabel(for: item, sourceAvailable: sourceAvailable))
+                }
+
+                if let path = item.sourcePath {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("パス")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(path)
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            .lineLimit(6)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("タグ")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TagEditorView(
+                        imageID: item.imageID,
+                        focusTrigger: library.tagFocusRequest
+                    )
+                    .id(item.imageID)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: previewID(for: item, sourceAvailable: sourceAvailable)) {
+            preview = nil
+
+            let sourceURL = sourceAvailable
+                ? item.sourcePath.map { URL(fileURLWithPath: $0, isDirectory: false) }
+                : nil
+
+            guard let data = await ThumbnailStore.shared.thumbnailData(
+                identity: item.sha256,
+                sourceURL: sourceURL,
+                sourcePath: item.sourcePath,
+                sourceSize: item.sourceSize,
+                sourceMTime: item.sourceMTime,
+                size: .large,
+                isSourceAvailable: sourceAvailable
+            ) else {
+                return
+            }
+            preview = NSImage(data: data)
+        }
+    }
+
+    private func previewView(for item: LibraryItem, sourceAvailable: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(.quaternary)
+
+            if let preview {
+                Image(nsImage: preview)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .padding(4)
+            } else {
+                Image(systemName: item.isMissing
+                    ? "photo.badge.exclamationmark"
+                    : (sourceAvailable ? "photo" : "wifi.slash"))
+                    .font(.title)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 220)
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption)
+                .monospacedDigit()
+        }
+    }
+
+    private func fileName(for item: LibraryItem) -> String {
+        guard let path = item.sourcePath else { return "実体なし" }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    private func statusLabel(for item: LibraryItem, sourceAvailable: Bool) -> String {
+        if item.isMissing { return "実体なし" }
+        if !sourceAvailable { return "オフライン" }
+        return "利用可能"
+    }
+
+    private func previewID(for item: LibraryItem, sourceAvailable: Bool) -> String {
+        "\(item.sha256)_\(sourceAvailable)_\(item.sourcePath ?? "")"
+    }
+}

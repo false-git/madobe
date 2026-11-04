@@ -1,0 +1,599 @@
+import Foundation
+import GRDB
+
+/// ライブラリDBの入口。WALの `DatabasePool` を保持し、読み書きをここに集約する。
+final class LibraryDatabase: Sendable {
+    let pool: DatabasePool
+
+    init(url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        var configuration = Configuration()
+        configuration.foreignKeysEnabled = true
+        configuration.busyMode = .timeout(5)
+        configuration.maximumReaderCount = 4
+        configuration.prepareDatabase { db in
+            // WALの書き込みを軽くする。耐久性はNAS上の画像ではなくDBにだけ関わる。
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+        }
+
+        let pool = try DatabasePool(path: url.path, configuration: configuration)
+        do {
+            try Migrations.migrator.migrate(pool)
+        } catch {
+            try? pool.close()
+            throw error
+        }
+        self.pool = pool
+    }
+
+    // MARK: - Folders
+
+    func fetchFolders() async throws -> [FolderRecord] {
+        try await pool.read { db in
+            try FolderRecord.fetchAll(db, sql: "SELECT * FROM folders ORDER BY path")
+        }
+    }
+
+    @discardableResult
+    func addFolder(path: String, label: String? = nil) async throws -> FolderRecord {
+        let normalized = PathNormalizer.folderPath(URL(fileURLWithPath: path, isDirectory: true))
+        return try await pool.write { db in
+            var folder = FolderRecord(
+                id: nil,
+                path: normalized,
+                label: label,
+                addedAt: ISO8601Timestamp.now(),
+                lastScannedAt: nil,
+                lastScanError: nil
+            )
+            try folder.insert(db)
+            return folder
+        }
+    }
+
+    /// 登録解除。画像と評価は残し、配下のファイル行をmissing扱いにする。
+    func removeFolder(id: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE image_files SET folder_id = NULL, is_missing = 1 WHERE folder_id = ?",
+                arguments: [id]
+            )
+            try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
+        }
+    }
+
+    // MARK: - Tags
+
+    func fetchTags() async throws -> [TagRecord] {
+        try await pool.read { db in
+            try TagRecord.fetchAll(db, sql: "SELECT * FROM tags ORDER BY name")
+        }
+    }
+
+    @discardableResult
+    func addTag(name: String) async throws -> TagRecord {
+        let normalized = PathNormalizer.tagName(name)
+        return try await pool.write { db in
+            var tag = TagRecord(id: nil, name: normalized)
+            try tag.insert(db)
+            return tag
+        }
+    }
+
+    func fetchTags(forImageID imageID: Int64) async throws -> [TagRecord] {
+        try await pool.read { db in
+            try TagRecord.fetchAll(
+                db,
+                sql: """
+                    SELECT t.*
+                    FROM tags t
+                    JOIN image_tags it ON it.tag_id = t.id
+                    WHERE it.image_id = ?
+                    ORDER BY t.name
+                    """,
+                arguments: [imageID]
+            )
+        }
+    }
+
+    func attachTag(imageID: Int64, tagID: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES (?, ?)",
+                arguments: [imageID, tagID]
+            )
+        }
+    }
+
+    func detachTag(imageID: Int64, tagID: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "DELETE FROM image_tags WHERE image_id = ? AND tag_id = ?",
+                arguments: [imageID, tagID]
+            )
+        }
+    }
+
+    // MARK: - Ratings and history
+
+    func setRating(imageID: Int64, rating: Int) async throws {
+        let clamped = min(max(rating, 0), 5)
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET rating = ? WHERE id = ?",
+                arguments: [clamped, imageID]
+            )
+        }
+    }
+
+    func setFavorite(imageID: Int64, isFavorite: Bool) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET is_favorite = ? WHERE id = ?",
+                arguments: [isFavorite, imageID]
+            )
+        }
+    }
+
+    func markViewed(imageID: Int64, at timestamp: String = ISO8601Timestamp.now()) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET last_viewed_at = ?, view_count = view_count + 1 WHERE id = ?",
+                arguments: [timestamp, imageID]
+            )
+        }
+    }
+
+    // MARK: - Scanning
+
+    /// 登録フォルダ内の既存ファイル行。差分判定の高速パスに使う。
+    func fetchFiles(folderID: Int64) async throws -> [ExistingFileRecord] {
+        try await pool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, image_id, path, size, mtime, is_missing
+                    FROM image_files
+                    WHERE folder_id = ?
+                    """,
+                arguments: [folderID]
+            )
+            return rows.map { row in
+                let fileID: Int64 = row["id"]
+                let imageID: Int64 = row["image_id"]
+                let path: String = row["path"]
+                let size: Int64 = row["size"]
+                let mtime: Double = row["mtime"]
+                let isMissingValue: Int = row["is_missing"]
+                return ExistingFileRecord(
+                    fileID: fileID,
+                    imageID: imageID,
+                    path: path,
+                    size: size,
+                    mtime: mtime,
+                    isMissing: isMissingValue != 0
+                )
+            }
+        }
+    }
+
+    /// 1バッチ分の差分結果を適用する。
+    @discardableResult
+    func applyScanBatch(
+        _ actions: [ScanFileAction],
+        addedAt: String = ISO8601Timestamp.now()
+    ) async throws -> ScanApplySummary {
+        guard !actions.isEmpty else { return ScanApplySummary() }
+
+        return try await pool.write { db in
+            var summary = ScanApplySummary()
+
+            for action in actions {
+                switch action {
+                case .unchanged(let fileID, let folderID):
+                    try db.execute(
+                        sql: "UPDATE image_files SET folder_id = ?, is_missing = 0 WHERE id = ?",
+                        arguments: [folderID, fileID]
+                    )
+                    summary.unchangedFiles += 1
+
+                case .updated(let fileID, let file):
+                    try Self.applyUpdate(
+                        db,
+                        fileID: fileID,
+                        file: file,
+                        addedAt: addedAt,
+                        summary: &summary
+                    )
+
+                case .inserted(let file):
+                    if let existingFileID = try Int64.fetchOne(
+                        db,
+                        sql: "SELECT id FROM image_files WHERE path = ?",
+                        arguments: [file.path]
+                    ) {
+                        try Self.applyUpdate(
+                            db,
+                            fileID: existingFileID,
+                            file: file,
+                            addedAt: addedAt,
+                            summary: &summary
+                        )
+                    } else {
+                        try Self.insertNew(
+                            db,
+                            file: file,
+                            addedAt: addedAt,
+                            summary: &summary
+                        )
+                    }
+                }
+            }
+
+            return summary
+        }
+    }
+
+    /// 正常に列挙できたフォルダで見つからなかったファイルをmissingにする。
+    /// 既にmissingの行は変更しない。
+    func markFilesMissing(_ fileIDs: [Int64]) async throws -> Int {
+        guard !fileIDs.isEmpty else { return 0 }
+
+        return try await pool.write { db in
+            var changed = 0
+            var index = 0
+
+            while index < fileIDs.count {
+                let end = min(index + 500, fileIDs.count)
+                let chunk = Array(fileIDs[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                try db.execute(
+                    sql: "UPDATE image_files SET is_missing = 1 WHERE id IN (\(placeholders)) AND is_missing = 0",
+                    arguments: StatementArguments(chunk)
+                )
+                changed += db.changesCount
+                index = end
+            }
+
+            return changed
+        }
+    }
+
+    /// 新規追加したファイル行と、同じ画像のmissing行を移動として統合する。
+    /// 生きた行が新規行だけ、missing行がちょうど1件のときだけ行う。
+    func coalesceMoves(newFileIDs: [Int64]) async throws -> Int {
+        guard !newFileIDs.isEmpty else { return 0 }
+
+        return try await pool.write { db in
+            var moved = 0
+            var processedImages = Set<Int64>()
+            var index = 0
+
+            while index < newFileIDs.count {
+                let end = min(index + 500, newFileIDs.count)
+                let chunk = Array(newFileIDs[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let newRows = try Row.fetchAll(
+                    db,
+                    sql: "SELECT id, image_id FROM image_files WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(chunk)
+                )
+
+                for newRow in newRows {
+                    let newFileID: Int64 = newRow["id"]
+                    let imageID: Int64 = newRow["image_id"]
+                    guard processedImages.insert(imageID).inserted else { continue }
+
+                    let rows = try Row.fetchAll(
+                        db,
+                        sql: """
+                            SELECT id, path, folder_id, file_name, size, mtime, is_missing, sort_key
+                            FROM image_files
+                            WHERE image_id = ?
+                            """,
+                        arguments: [imageID]
+                    )
+                    let live = rows.filter { ($0["is_missing"] as Int) == 0 }
+                    let missing = rows.filter { ($0["is_missing"] as Int) == 1 }
+
+                    guard live.count == 1, missing.count == 1 else { continue }
+                    guard let liveRow = live.first else { continue }
+                    let liveFileID: Int64 = liveRow["id"]
+                    guard liveFileID == newFileID else { continue }
+
+                    let missingFileID: Int64 = missing[0]["id"]
+                    let path: String = liveRow["path"]
+                    let folderID: Int64? = liveRow["folder_id"]
+                    let fileName: String = liveRow["file_name"]
+                    let size: Int64 = liveRow["size"]
+                    let mtime: Double = liveRow["mtime"]
+                    let sortKey: String = liveRow["sort_key"]
+
+                    let arguments: StatementArguments = [
+                        path, folderID, fileName, size, mtime, sortKey, missingFileID,
+                    ]
+                    try db.execute(sql: "DELETE FROM image_files WHERE id = ?", arguments: [newFileID])
+                    try db.execute(
+                        sql: """
+                            UPDATE image_files
+                            SET path = ?, folder_id = ?, file_name = ?, size = ?, mtime = ?,
+                                is_missing = 0, sort_key = ?
+                            WHERE id = ?
+                            """,
+                        arguments: arguments
+                    )
+                    moved += 1
+                }
+
+                index = end
+            }
+
+            return moved
+        }
+    }
+
+    func updateFolderScanStatus(
+        folderID: Int64,
+        lastScannedAt: String?,
+        error: String?
+    ) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE folders SET last_scanned_at = ?, last_scan_error = ? WHERE id = ?",
+                arguments: [lastScannedAt, error, folderID]
+            )
+        }
+    }
+
+    private static func applyUpdate(
+        _ db: Database,
+        fileID: Int64,
+        file: ScanFileInsert,
+        addedAt: String,
+        summary: inout ScanApplySummary
+    ) throws {
+        guard let currentImageID = try Int64.fetchOne(
+            db,
+            sql: "SELECT image_id FROM image_files WHERE id = ?",
+            arguments: [fileID]
+        ) else {
+            return
+        }
+
+        let knownImageID = try Int64.fetchOne(
+            db,
+            sql: "SELECT id FROM images WHERE sha256 = ?",
+            arguments: [file.sha256]
+        )
+
+        let imageID: Int64
+        if let knownImageID {
+            imageID = knownImageID
+            if knownImageID != currentImageID {
+                summary.relinkedFiles += 1
+            }
+        } else {
+            imageID = try insertImage(db, file: file, addedAt: addedAt)
+            summary.insertedImages += 1
+            summary.relinkedFiles += 1
+        }
+
+        let arguments: StatementArguments = [
+            imageID, file.path, file.folderID, file.fileName,
+            file.size, file.mtime, file.sortKey, fileID,
+        ]
+        try db.execute(
+            sql: """
+                UPDATE image_files
+                SET image_id = ?, path = ?, folder_id = ?, file_name = ?,
+                    size = ?, mtime = ?, is_missing = 0, sort_key = ?
+                WHERE id = ?
+                """,
+            arguments: arguments
+        )
+        summary.updatedFiles += 1
+    }
+
+    private static func insertNew(
+        _ db: Database,
+        file: ScanFileInsert,
+        addedAt: String,
+        summary: inout ScanApplySummary
+    ) throws {
+        let knownImageID = try Int64.fetchOne(
+            db,
+            sql: "SELECT id FROM images WHERE sha256 = ?",
+            arguments: [file.sha256]
+        )
+
+        let imageID: Int64
+        if let knownImageID {
+            imageID = knownImageID
+            summary.duplicateContents += 1
+        } else {
+            imageID = try insertImage(db, file: file, addedAt: addedAt)
+            summary.insertedImages += 1
+        }
+
+        let arguments: StatementArguments = [
+            imageID, file.path, file.folderID, file.fileName,
+            file.size, file.mtime, file.sortKey,
+        ]
+        try db.execute(
+            sql: """
+                INSERT INTO image_files
+                  (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+            arguments: arguments
+        )
+        summary.insertedFiles += 1
+        summary.insertedFileIDs.append(db.lastInsertedRowID)
+    }
+
+    private static func insertImage(
+        _ db: Database,
+        file: ScanFileInsert,
+        addedAt: String
+    ) throws -> Int64 {
+        let arguments: StatementArguments = [
+            file.sha256, file.width, file.height, file.format, addedAt,
+        ]
+        try db.execute(
+            sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, ?, ?, ?, 0, 0, ?, 0)
+                """,
+            arguments: arguments
+        )
+        return db.lastInsertedRowID
+    }
+
+    // MARK: - Library items
+
+    func fetchItems(filter: LibraryFilter) async throws -> [LibraryItem] {
+        try await pool.read { db in
+            let (filterClause, filterArguments) = Self.filterSQL(filter)
+            var arguments: [Int64] = [Self.preferredFolderID(for: filter) ?? -1]
+            arguments.append(contentsOf: filterArguments)
+
+            let sql = """
+            SELECT
+              i.id AS image_id,
+              i.sha256,
+              i.width,
+              i.height,
+              i.format,
+              i.rating,
+              i.is_favorite,
+              i.added_at,
+              i.last_viewed_at,
+              i.view_count,
+              f.id AS file_id,
+              f.path AS file_path,
+              f.folder_id AS folder_id,
+              f.size AS file_size,
+              f.mtime AS file_mtime,
+              f.is_missing AS is_missing
+            FROM images i
+            LEFT JOIN image_files f ON f.id = (
+              SELECT f2.id
+              FROM image_files f2
+              WHERE f2.image_id = i.id
+              ORDER BY
+                CASE WHEN f2.folder_id = ? THEN 0 ELSE 1 END,
+                f2.is_missing ASC,
+                f2.id ASC
+              LIMIT 1
+            )
+            WHERE \(filterClause)
+            ORDER BY \(Self.orderSQL(filter))
+            """
+
+            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+            return rows.map(Self.makeItem)
+        }
+    }
+
+    func fetchCount(filter: LibraryFilter) async throws -> Int {
+        try await pool.read { db in
+            let (filterClause, arguments) = Self.filterSQL(filter)
+            return try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM images i WHERE \(filterClause)",
+                arguments: StatementArguments(arguments)
+            ) ?? 0
+        }
+    }
+
+    // MARK: - Query construction
+
+    private static func preferredFolderID(for filter: LibraryFilter) -> Int64? {
+        if case .folder(let folderID) = filter {
+            return folderID
+        }
+        return nil
+    }
+
+    private static func filterSQL(_ filter: LibraryFilter) -> (String, [Int64]) {
+        switch filter {
+        case .all, .recentlyAdded:
+            return ("1", [])
+        case .favorites:
+            return ("i.is_favorite = 1", [])
+        case .ratingAtLeast(let rating):
+            return ("i.rating >= ?", [Int64(rating)])
+        case .recentlyViewed:
+            return ("i.last_viewed_at IS NOT NULL", [])
+        case .missing:
+            return (
+                "NOT EXISTS (SELECT 1 FROM image_files m WHERE m.image_id = i.id AND m.is_missing = 0)",
+                []
+            )
+        case .folder(let folderID):
+            return (
+                "EXISTS (SELECT 1 FROM image_files x WHERE x.image_id = i.id AND x.folder_id = ? AND x.is_missing = 0)",
+                [folderID]
+            )
+        case .tag(let tagID):
+            return (
+                "EXISTS (SELECT 1 FROM image_tags it WHERE it.image_id = i.id AND it.tag_id = ?)",
+                [tagID]
+            )
+        }
+    }
+
+    private static func orderSQL(_ filter: LibraryFilter) -> String {
+        switch filter {
+        case .recentlyAdded:
+            return "i.added_at DESC, i.id DESC"
+        case .recentlyViewed:
+            return "i.last_viewed_at DESC, i.id DESC"
+        default:
+            return "COALESCE(f.sort_key, '') ASC, i.id ASC"
+        }
+    }
+
+    private static func makeItem(_ row: Row) -> LibraryItem {
+        let imageID: Int64 = row["image_id"]
+        let sha256: String = row["sha256"]
+        let width: Int = row["width"]
+        let height: Int = row["height"]
+        let format: String = row["format"]
+        let rating: Int = row["rating"]
+        let isFavoriteValue: Int = row["is_favorite"]
+        let addedAt: String = row["added_at"]
+        let lastViewedAt: String? = row["last_viewed_at"]
+        let viewCount: Int = row["view_count"]
+        let fileID: Int64? = row["file_id"]
+        let filePath: String? = row["file_path"]
+        let folderID: Int64? = row["folder_id"]
+        let fileSize: Int64? = row["file_size"]
+        let fileMTime: Double? = row["file_mtime"]
+        let missingValue: Int? = row["is_missing"]
+
+        return LibraryItem(
+            imageID: imageID,
+            sha256: sha256,
+            width: width,
+            height: height,
+            format: format,
+            rating: rating,
+            isFavorite: isFavoriteValue != 0,
+            addedAt: addedAt,
+            lastViewedAt: lastViewedAt,
+            viewCount: viewCount,
+            sourceFileID: fileID,
+            sourcePath: filePath,
+            sourceFolderID: folderID,
+            sourceSize: fileSize,
+            sourceMTime: fileMTime,
+            isMissing: missingValue.map { $0 != 0 } ?? true
+        )
+    }
+}
