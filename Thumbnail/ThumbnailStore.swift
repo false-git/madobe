@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// サムネイル取得の窓口。メモリキャッシュ → ディスクキャッシュ → 生成、の順で解決する。
@@ -18,7 +17,7 @@ final class ThumbnailStore: @unchecked Sendable {
     }
 
     func thumbnailData(for url: URL, size: ThumbnailSize) async -> Data? {
-        guard let fingerprint = Self.fingerprint(for: url) else { return nil }
+        guard let fingerprint = FileFingerprint.make(for: url) else { return nil }
         let memoryKey = "\(fingerprint)_\(size.longEdge)" as NSString
 
         if let cached = memory.object(forKey: memoryKey) {
@@ -40,22 +39,5 @@ final class ThumbnailStore: @unchecked Sendable {
         await ThumbnailDiskCache.shared.store(data, fingerprint: fingerprint, size: size)
         await ThumbnailPruner.shared.noteWrite()
         return data
-    }
-
-    private static func fingerprint(for url: URL) -> String? {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        guard let values = try? url.resourceValues(forKeys: keys),
-              values.isRegularFile == true else {
-            return nil
-        }
-
-        let path = url.standardizedFileURL.path.precomposedStringWithCanonicalMapping
-        let size = values.fileSize ?? 0
-        let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-        let seed = "\(path)\u{1F}\(size)\u{1F}\(mtime)"
-
-        return SHA256.hash(data: Data(seed.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct ThumbnailGrid: View {
     let urls: [URL]
     let cellWidth: CGFloat
+    let onOpen: (Int) -> Void
 
     @Environment(\.displayScale) private var displayScale
 
@@ -21,8 +22,11 @@ struct ThumbnailGrid: View {
                 alignment: .center,
                 spacing: spacing
             ) {
-                ForEach(urls, id: \.self) { url in
-                    ThumbnailCell(url: url, cellWidth: cellWidth, longEdge: longEdge)
+                ForEach(urls.indices, id: \.self) { index in
+                    ThumbnailCell(url: urls[index], cellWidth: cellWidth, longEdge: longEdge)
+                        .onTapGesture {
+                            onOpen(index)
+                        }
                 }
             }
             .padding(8)

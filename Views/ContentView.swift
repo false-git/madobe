@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(BrowserState.self) private var browser
+    @Environment(ViewerState.self) private var viewer
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,7 +83,10 @@ struct ContentView: View {
                 )
             }
         } else {
-            ThumbnailGrid(urls: browser.imageURLs, cellWidth: CGFloat(browser.cellWidth))
+            ThumbnailGrid(urls: browser.imageURLs, cellWidth: CGFloat(browser.cellWidth)) { index in
+                viewer.index = index
+                openWindow(id: "viewer")
+            }
         }
     }
 }
@@ -89,4 +94,5 @@ struct ContentView: View {
 #Preview {
     ContentView()
         .environment(BrowserState())
+        .environment(ViewerState())
 }
