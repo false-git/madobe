@@ -5,7 +5,7 @@ import GRDB
 final class LibraryDatabase: Sendable {
     let pool: DatabasePool
 
-    init(url: URL) throws {
+    init(url: URL, backupDirectory: URL? = nil) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -22,6 +22,15 @@ final class LibraryDatabase: Sendable {
 
         let pool = try DatabasePool(path: url.path, configuration: configuration)
         do {
+            // v1→v2の前にバックアップを取る。失敗したらマイグレーションしない。
+            let backups = backupDirectory ?? url.deletingLastPathComponent()
+                .appending(path: DatabaseBackup.directoryName, directoryHint: .isDirectory)
+            try DatabaseBackup.createIfNeeded(
+                pool: pool,
+                migrator: Migrations.migrator,
+                databaseURL: url,
+                backupDirectory: backups
+            )
             try Migrations.migrator.migrate(pool)
         } catch {
             try? pool.close()
@@ -384,13 +393,14 @@ final class LibraryDatabase: Sendable {
 
         let arguments: StatementArguments = [
             imageID, file.path, file.folderID, file.fileName,
-            file.size, file.mtime, file.sortKey, fileID,
+            file.size, file.mtime, file.sortKey, file.nameSortKey, fileID,
         ]
         try db.execute(
             sql: """
                 UPDATE image_files
                 SET image_id = ?, path = ?, folder_id = ?, file_name = ?,
-                    size = ?, mtime = ?, is_missing = 0, sort_key = ?
+                    size = ?, mtime = ?, is_missing = 0, sort_key = ?,
+                    name_sort_key = ?
                 WHERE id = ?
                 """,
             arguments: arguments
@@ -421,13 +431,14 @@ final class LibraryDatabase: Sendable {
 
         let arguments: StatementArguments = [
             imageID, file.path, file.folderID, file.fileName,
-            file.size, file.mtime, file.sortKey,
+            file.size, file.mtime, file.sortKey, file.nameSortKey,
         ]
         try db.execute(
             sql: """
                 INSERT INTO image_files
-                  (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                  (image_id, path, folder_id, file_name, size, mtime,
+                   is_missing, sort_key, name_sort_key)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
             arguments: arguments
         )
@@ -456,9 +467,12 @@ final class LibraryDatabase: Sendable {
 
     // MARK: - Library items
 
-    func fetchItems(filter: LibraryFilter) async throws -> [LibraryItem] {
+    func fetchItems(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder = .fileName
+    ) async throws -> [LibraryItem] {
         try await pool.read { db in
-            let (filterClause, filterArguments) = Self.filterSQL(filter)
+            let (fromSQL, filterClause, filterArguments) = Self.filterSQL(filter)
             var arguments: [Int64] = [Self.preferredFolderID(for: filter) ?? -1]
             arguments.append(contentsOf: filterArguments)
 
@@ -480,7 +494,7 @@ final class LibraryDatabase: Sendable {
               f.size AS file_size,
               f.mtime AS file_mtime,
               f.is_missing AS is_missing
-            FROM images i
+            FROM \(fromSQL)
             LEFT JOIN image_files f ON f.id = (
               SELECT f2.id
               FROM image_files f2
@@ -492,7 +506,7 @@ final class LibraryDatabase: Sendable {
               LIMIT 1
             )
             WHERE \(filterClause)
-            ORDER BY \(Self.orderSQL(filter))
+            ORDER BY \(Self.orderSQL(filter: filter, sort: sort))
             """
 
             let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
@@ -501,8 +515,18 @@ final class LibraryDatabase: Sendable {
     }
 
     func fetchCount(filter: LibraryFilter) async throws -> Int {
-        try await pool.read { db in
-            let (filterClause, arguments) = Self.filterSQL(filter)
+        if case .collection(let collectionID) = filter {
+            return try await pool.read { db in
+                try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?",
+                    arguments: [collectionID]
+                ) ?? 0
+            }
+        }
+
+        return try await pool.read { db in
+            let (_, filterClause, arguments) = Self.filterSQL(filter)
             return try Int.fetchOne(
                 db,
                 sql: "SELECT COUNT(*) FROM images i WHERE \(filterClause)",
@@ -520,42 +544,70 @@ final class LibraryDatabase: Sendable {
         return nil
     }
 
-    private static func filterSQL(_ filter: LibraryFilter) -> (String, [Int64]) {
+    /// FROM句、WHERE句、引数を返す。コレクションだけ `collection_items` とJOINする。
+    private static func filterSQL(_ filter: LibraryFilter) -> (String, String, [Int64]) {
         switch filter {
         case .all, .recentlyAdded:
-            return ("1", [])
+            return ("images i", "1", [])
         case .favorites:
-            return ("i.is_favorite = 1", [])
+            return ("images i", "i.is_favorite = 1", [])
         case .ratingAtLeast(let rating):
-            return ("i.rating >= ?", [Int64(rating)])
+            return ("images i", "i.rating >= ?", [Int64(rating)])
         case .recentlyViewed:
-            return ("i.last_viewed_at IS NOT NULL", [])
+            return ("images i", "i.last_viewed_at IS NOT NULL", [])
         case .missing:
             return (
+                "images i",
                 "NOT EXISTS (SELECT 1 FROM image_files m WHERE m.image_id = i.id AND m.is_missing = 0)",
                 []
             )
         case .folder(let folderID):
             return (
+                "images i",
                 "EXISTS (SELECT 1 FROM image_files x WHERE x.image_id = i.id AND x.folder_id = ? AND x.is_missing = 0)",
                 [folderID]
             )
         case .tag(let tagID):
             return (
+                "images i",
                 "EXISTS (SELECT 1 FROM image_tags it WHERE it.image_id = i.id AND it.tag_id = ?)",
                 [tagID]
+            )
+        case .collection(let collectionID):
+            return (
+                "collection_items ci JOIN images i ON i.id = ci.image_id",
+                "ci.collection_id = ?",
+                [collectionID]
             )
         }
     }
 
-    private static func orderSQL(_ filter: LibraryFilter) -> String {
+    private static func orderSQL(filter: LibraryFilter, sort: LibrarySortOrder) -> String {
         switch filter {
         case .recentlyAdded:
             return "i.added_at DESC, i.id DESC"
         case .recentlyViewed:
             return "i.last_viewed_at DESC, i.id DESC"
         default:
-            return "COALESCE(f.sort_key, '') ASC, i.id ASC"
+            break
+        }
+
+        if case .collection = filter, sort == .manual {
+            return "ci.position ASC"
+        }
+
+        switch sort {
+        case .manual, .fileName:
+            return "COALESCE(f.name_sort_key, '') ASC, i.id ASC"
+        case .addedAt:
+            return "i.added_at DESC, i.id DESC"
+        case .fileDate:
+            return "COALESCE(f.mtime, 0) DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
+        case .rating:
+            return "i.rating DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
+        case .random:
+            // 実際の並べ替えはLibraryStoreの固定シャッフルで行う。
+            return "COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         }
     }
 

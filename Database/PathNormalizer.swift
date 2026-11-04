@@ -23,4 +23,8 @@ enum PathNormalizer {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
             .precomposedStringWithCanonicalMapping
     }
+
+    static func collectionName(_ name: String) -> String {
+        tagName(name)
+    }
 }

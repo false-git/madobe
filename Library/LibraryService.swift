@@ -8,12 +8,65 @@ actor LibraryService {
         self.database = database
     }
 
-    func fetchItems(filter: LibraryFilter) async throws -> [LibraryItem] {
-        try await database.fetchItems(filter: filter)
+    func fetchItems(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder = .fileName
+    ) async throws -> [LibraryItem] {
+        try await database.fetchItems(filter: filter, sort: sort)
     }
 
     func fetchCount(filter: LibraryFilter) async throws -> Int {
         try await database.fetchCount(filter: filter)
+    }
+
+    func fetchCollections() async throws -> [CollectionRecord] {
+        try await database.fetchCollections()
+    }
+
+    func createCollection(name: String) async throws -> CollectionRecord {
+        try await database.createCollection(name: name)
+    }
+
+    func renameCollection(id: Int64, name: String) async throws {
+        try await database.renameCollection(id: id, name: name)
+    }
+
+    func deleteCollection(id: Int64) async throws {
+        try await database.deleteCollection(id: id)
+    }
+
+    func fetchCollectionCounts() async throws -> [Int64: Int] {
+        try await database.fetchCollectionCounts()
+    }
+
+    func fetchCollectionImageIDs(collectionID: Int64) async throws -> Set<Int64> {
+        try await database.fetchCollectionImageIDs(collectionID: collectionID)
+    }
+
+    func addImages(
+        _ imageIDs: [Int64],
+        toCollection collectionID: Int64
+    ) async throws -> CollectionAddResult {
+        try await database.addImages(imageIDs, toCollection: collectionID)
+    }
+
+    func moveImages(
+        inCollection collectionID: Int64,
+        moving imageIDs: [Int64],
+        toIndex index: Int
+    ) async throws -> [Int64] {
+        try await database.moveImages(
+            inCollection: collectionID,
+            moving: imageIDs,
+            toIndex: index
+        )
+    }
+
+    func removeImages(
+        _ imageIDs: [Int64],
+        fromCollection collectionID: Int64
+    ) async throws -> Int {
+        try await database.removeImages(imageIDs, fromCollection: collectionID)
     }
 
     func fetchFolders() async throws -> [FolderRecord] {

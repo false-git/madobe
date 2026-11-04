@@ -292,6 +292,7 @@ struct ScanCoordinator: Sendable {
                 size: stat.size,
                 mtime: stat.mtime,
                 sortKey: file.sortKey,
+                nameSortKey: SortKey.make(fromName: file.fileName),
                 sha256: sha256,
                 width: width,
                 height: height,

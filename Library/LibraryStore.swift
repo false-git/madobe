@@ -11,13 +11,29 @@ final class LibraryStore {
     private(set) var openError: String?
 
     var filter: LibraryFilter = .all
+    var sortOrder: LibrarySortOrder
+    private let defaults: UserDefaults
+    private let sessionShuffle = SessionShuffle()
+    private var librarySortOrder: LibrarySortOrder
+    private var collectionSortOrders: [Int64: LibrarySortOrder]
     private(set) var items: [LibraryItem] = []
     private(set) var folders: [FolderRecord] = []
+    private(set) var collections: [CollectionRecord] = []
     private(set) var tags: [TagRecord] = []
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var tagFocusRequest = 0
-    var selectedImageID: Int64?
+    private(set) var selection = SelectionState.empty
+
+    var selectedImageIDs: Set<Int64> { selection.ids }
+    var selectionAnchorID: Int64? { selection.anchorID }
+    var primarySelectedImageID: Int64? { selection.primaryID }
+
+    /// 現在の表示順で並べた選択画像ID。ドラッグや一括操作に使う。
+    var orderedSelectionIDs: [Int64] {
+        guard !selection.ids.isEmpty else { return [] }
+        return items.compactMap { selection.ids.contains($0.id) ? $0.id : nil }
+    }
 
     private(set) var isLoading = false
     private(set) var errorMessage: String?
@@ -40,12 +56,24 @@ final class LibraryStore {
                 cellWidth = clamped
                 return
             }
-            UserDefaults.standard.set(cellWidth, forKey: AppSettings.gridCellWidthKey)
+            defaults.set(cellWidth, forKey: AppSettings.gridCellWidthKey)
         }
     }
 
-    init(databaseURL: URL? = DatabaseLocation.databaseURL) {
-        let storedWidth = UserDefaults.standard.double(forKey: AppSettings.gridCellWidthKey)
+    init(
+        databaseURL: URL? = DatabaseLocation.databaseURL,
+        defaults: UserDefaults = .standard
+    ) {
+        self.defaults = defaults
+
+        let storedSort = defaults.string(forKey: AppSettings.librarySortOrderKey)
+        let loadedSort = storedSort.flatMap(LibrarySortOrder.init(rawValue:))
+        let resolvedSort = (loadedSort == .manual ? .fileName : loadedSort) ?? .fileName
+        librarySortOrder = resolvedSort
+        sortOrder = resolvedSort
+        collectionSortOrders = Self.loadCollectionSortOrders(defaults: defaults)
+
+        let storedWidth = defaults.double(forKey: AppSettings.gridCellWidthKey)
         cellWidth = storedWidth == 0
             ? AppSettings.defaultGridCellWidth
             : Self.clampCellWidth(storedWidth)
@@ -79,6 +107,7 @@ final class LibraryStore {
 
         await refreshFolders()
         await refreshTags()
+        await refreshCollections()
         await refreshReachability()
         await reloadItems()
         await refreshCounts()
@@ -86,20 +115,188 @@ final class LibraryStore {
 
     // MARK: - Items and folders
 
+    /// Listのselectionバインディングから呼ばれる。selectionが戻らないよう、
+    /// フィルタだけは同期的に更新し、DBの再読込をバックグラウンドで行う。
     func selectFilter(_ newFilter: LibraryFilter) {
         guard filter != newFilter else { return }
-        filter = newFilter
-        selectedImageID = nil
+        applyFilterState(newFilter)
         Task { await reloadItems() }
     }
 
-    func select(_ item: LibraryItem?) {
-        selectedImageID = item?.id
+    /// スライドショーのコレクション遷移など、読み込み完了を待ちたい場合に使う。
+    func applyFilter(_ newFilter: LibraryFilter) async {
+        guard filter != newFilter else { return }
+        applyFilterState(newFilter)
+        await reloadItems()
+    }
+
+    private func applyFilterState(_ newFilter: LibraryFilter) {
+        filter = newFilter
+        selection = .empty
+
+        if case .collection(let id) = newFilter {
+            sortOrder = collectionSortOrders[id] ?? .manual
+        } else {
+            sortOrder = librarySortOrder
+        }
+    }
+
+    /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
+    func nextCollectionID() -> Int64? {
+        collectionIDsAfterCurrent().first
+    }
+
+    /// 現在のコレクションより後ろのコレクションIDを、サイドバー順で返す。
+    /// 空のコレクションを飛ばすために複数候補を返す。
+    func collectionIDsAfterCurrent() -> [Int64] {
+        guard case .collection(let currentID) = filter,
+              collections.count > 1,
+              let index = collections.firstIndex(where: { $0.id == currentID }) else {
+            return []
+        }
+
+        return (1..<collections.count).compactMap { offset in
+            collections[(index + offset) % collections.count].id
+        }
+    }
+
+    var isSortEnabled: Bool {
+        switch filter {
+        case .recentlyAdded, .recentlyViewed:
+            return false
+        default:
+            return true
+        }
+    }
+
+    var availableSortOrders: [LibrarySortOrder] {
+        if case .collection = filter {
+            return [.manual, .fileName, .addedAt, .fileDate, .rating, .random]
+        }
+        return [.fileName, .addedAt, .fileDate, .rating, .random]
+    }
+
+    /// Pickerのselectionバインディングから呼ばれる。選択値が戻らないよう同期更新する。
+    func setSortOrder(_ order: LibrarySortOrder) {
+        guard applySortOrderState(order) else { return }
+        Task { await reloadItems() }
+    }
+
+    /// 読み込み完了を待ちたい場合に使う。
+    func applySortOrder(_ order: LibrarySortOrder) async {
+        guard applySortOrderState(order) else { return }
+        await reloadItems()
+    }
+
+    private func applySortOrderState(_ order: LibrarySortOrder) -> Bool {
+        var effective = order
+        if order == .manual, !isCollectionFilter {
+            effective = .fileName
+        }
+
+        if case .collection(let id) = filter {
+            collectionSortOrders[id] = effective
+            saveCollectionSortOrders()
+        } else {
+            librarySortOrder = effective
+            defaults.set(effective.rawValue, forKey: AppSettings.librarySortOrderKey)
+        }
+
+        guard sortOrder != effective else { return false }
+        sortOrder = effective
+        return true
+    }
+
+    private var isCollectionFilter: Bool {
+        if case .collection = filter {
+            return true
+        }
+        return false
+    }
+
+    private static func loadCollectionSortOrders(
+        defaults: UserDefaults
+    ) -> [Int64: LibrarySortOrder] {
+        guard let raw = defaults.dictionary(
+            forKey: AppSettings.collectionSortOrdersKey
+        ) as? [String: String] else {
+            return [:]
+        }
+
+        var result: [Int64: LibrarySortOrder] = [:]
+        for (key, value) in raw {
+            guard let id = Int64(key),
+                  let order = LibrarySortOrder(rawValue: value) else {
+                continue
+            }
+            result[id] = order
+        }
+        return result
+    }
+
+    private func saveCollectionSortOrders() {
+        let raw = Dictionary(
+            uniqueKeysWithValues: collectionSortOrders.map {
+                (String($0.key), $0.value.rawValue)
+            }
+        )
+        defaults.set(raw, forKey: AppSettings.collectionSortOrdersKey)
+    }
+
+    func selectCollection(_ collection: CollectionRecord) {
+        guard let id = collection.id else { return }
+        selectFilter(.collection(id))
+    }
+
+    func select(_ item: LibraryItem?, modifiers: NSEvent.ModifierFlags = []) {
+        guard let item else {
+            selection = .empty
+            return
+        }
+
+        let selectionModifiers: SelectionModifiers
+        if modifiers.contains(.shift) {
+            selectionModifiers = .range
+        } else if modifiers.contains(.command) {
+            selectionModifiers = .toggle
+        } else {
+            selectionModifiers = .replace
+        }
+
+        selection = SelectionModel.select(
+            id: item.id,
+            in: items.map(\.id),
+            state: selection,
+            modifiers: selectionModifiers
+        )
+    }
+
+    func clearSelection() {
+        selection = .empty
+    }
+
+    private func pruneSelection(using fetched: [LibraryItem]) {
+        guard !selection.isEmpty else { return }
+
+        let fetchedIDs = Set(fetched.map(\.id))
+        var updated = selection
+        updated.ids.formIntersection(fetchedIDs)
+
+        if let anchorID = updated.anchorID, !fetchedIDs.contains(anchorID) {
+            updated.anchorID = updated.primaryID
+        }
+        if let primaryID = updated.primaryID, !fetchedIDs.contains(primaryID) {
+            updated.primaryID = fetched.first(where: { updated.ids.contains($0.id) })?.id
+        }
+        if updated.ids.isEmpty {
+            updated = .empty
+        }
+        selection = updated
     }
 
     var selectedItem: LibraryItem? {
-        guard let selectedImageID else { return nil }
-        return items.first(where: { $0.id == selectedImageID })
+        guard let primaryID = selection.primaryID else { return nil }
+        return items.first(where: { $0.id == primaryID })
     }
 
     func sourceURL(for item: LibraryItem) -> URL? {
@@ -121,6 +318,7 @@ final class LibraryStore {
         reloadGeneration += 1
         let generation = reloadGeneration
         let requestedFilter = filter
+        let requestedSort = sortOrder
 
         isLoading = true
         defer {
@@ -132,15 +330,21 @@ final class LibraryStore {
         let interval = PerformanceLog.signposter.beginInterval("library.query")
         let start = ContinuousClock.now
         do {
-            let fetched = try await service.fetchItems(filter: requestedFilter)
-            guard generation == reloadGeneration, filter == requestedFilter else {
+            let fetched = try await service.fetchItems(
+                filter: requestedFilter,
+                sort: requestedSort
+            )
+            guard generation == reloadGeneration,
+                  filter == requestedFilter,
+                  sortOrder == requestedSort else {
                 PerformanceLog.signposter.endInterval("library.query", interval)
                 return
             }
-            items = fetched
-            if let selectedImageID, !fetched.contains(where: { $0.id == selectedImageID }) {
-                self.selectedImageID = nil
-            }
+            let ordered = Self.appliesShuffle(filter: requestedFilter, sort: requestedSort)
+                ? sessionShuffle.shuffled(fetched)
+                : fetched
+            items = ordered
+            pruneSelection(using: ordered)
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
         } catch {
@@ -168,6 +372,15 @@ final class LibraryStore {
         guard let service else { return }
         do {
             tags = try await service.fetchTags()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshCollections() async {
+        guard let service else { return }
+        do {
+            collections = try await service.fetchCollections()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -215,6 +428,14 @@ final class LibraryStore {
             }
         }
 
+        if !collections.isEmpty {
+            let collectionCounts = (try? await service.fetchCollectionCounts()) ?? [:]
+            for collection in collections {
+                guard let id = collection.id else { continue }
+                result[.collection(id)] = collectionCounts[id] ?? 0
+            }
+        }
+
         guard generation == countsGeneration else { return }
         counts = result
     }
@@ -230,6 +451,155 @@ final class LibraryStore {
     func tags(for imageID: Int64) async -> [TagRecord] {
         guard let service else { return [] }
         return (try? await service.fetchTags(forImageID: imageID)) ?? []
+    }
+
+    // MARK: - Collections
+
+    func collectionCount(for collection: CollectionRecord) -> Int {
+        guard let id = collection.id else { return 0 }
+        return count(for: .collection(id))
+    }
+
+    @discardableResult
+    func createCollection(name: String) async -> CollectionRecord? {
+        guard let service else { return nil }
+        let normalized = PathNormalizer.collectionName(name)
+        guard !normalized.isEmpty else {
+            errorMessage = CollectionError.emptyName.localizedDescription
+            return nil
+        }
+        guard !hasCollectionName(normalized) else {
+            errorMessage = "同じ名前のコレクションがあります。"
+            return nil
+        }
+
+        do {
+            let collection = try await service.createCollection(name: normalized)
+            await refreshCollections()
+            await refreshCounts()
+            return collection
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func renameCollection(_ collection: CollectionRecord, name: String) async {
+        guard let service, let id = collection.id else { return }
+        let normalized = PathNormalizer.collectionName(name)
+        guard !normalized.isEmpty else {
+            errorMessage = CollectionError.emptyName.localizedDescription
+            return
+        }
+        guard !hasCollectionName(normalized, excluding: id) else {
+            errorMessage = "同じ名前のコレクションがあります。"
+            return
+        }
+
+        do {
+            try await service.renameCollection(id: id, name: normalized)
+            await refreshCollections()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteCollection(_ collection: CollectionRecord) async {
+        guard let service, let id = collection.id else { return }
+
+        do {
+            try await service.deleteCollection(id: id)
+            collectionSortOrders.removeValue(forKey: id)
+            saveCollectionSortOrders()
+            if case .collection(let currentID) = filter, currentID == id {
+                filter = .all
+                selection = .empty
+                sortOrder = librarySortOrder
+            }
+            await refreshCollections()
+            await reloadItems()
+            await refreshCounts()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func addImages(
+        _ imageIDs: [Int64],
+        to collection: CollectionRecord
+    ) async -> CollectionAddResult? {
+        guard let service, let collectionID = collection.id else { return nil }
+
+        do {
+            let result = try await service.addImages(
+                imageIDs,
+                toCollection: collectionID
+            )
+            await refreshCollections()
+            await refreshCounts()
+            if case .collection(let currentID) = filter, currentID == collectionID {
+                await reloadItems()
+            }
+            return result
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func addImagesToCurrentCollection(_ imageIDs: [Int64]) async {
+        guard case .collection(let collectionID) = filter,
+              let collection = collections.first(where: { $0.id == collectionID }) else {
+            return
+        }
+        _ = await addImages(imageIDs, to: collection)
+    }
+
+    func moveImages(_ imageIDs: [Int64], toIndex index: Int) async {
+        guard case .collection(let collectionID) = filter, let service else { return }
+        guard !imageIDs.isEmpty else { return }
+
+        do {
+            _ = try await service.moveImages(
+                inCollection: collectionID,
+                moving: imageIDs,
+                toIndex: index
+            )
+            await reloadItems()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func moveSelectedImages(by delta: Int) async {
+        guard case .collection = filter,
+              selectedImageIDs.count == 1,
+              let imageID = primarySelectedImageID,
+              let index = items.firstIndex(where: { $0.id == imageID }) else {
+            return
+        }
+        let target = min(max(index + delta, 0), max(items.count - 1, 0))
+        await moveImages([imageID], toIndex: target)
+    }
+
+    func removeImagesFromCurrentCollection(_ imageIDs: [Int64]) async {
+        guard case .collection(let collectionID) = filter, let service else { return }
+        guard !imageIDs.isEmpty else { return }
+
+        do {
+            _ = try await service.removeImages(imageIDs, fromCollection: collectionID)
+            await refreshCounts()
+            await reloadItems()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func hasCollectionName(_ normalizedName: String, excluding id: Int64? = nil) -> Bool {
+        collections.contains { collection in
+            collection.name == normalizedName && collection.id != id
+        }
     }
 
     // MARK: - Ratings, favorites, tags
@@ -433,7 +803,7 @@ final class LibraryStore {
 
         if let first = added.first, let id = first.id {
             filter = .folder(id)
-            selectedImageID = nil
+            selection = .empty
         }
         await reloadItems()
         await refreshCounts()
@@ -454,7 +824,7 @@ final class LibraryStore {
             try await service.removeFolder(id: id)
             if case .folder(id) = filter {
                 filter = .all
-                selectedImageID = nil
+                selection = .empty
             }
             unreachableFolderIDs.remove(id)
             await refreshFolders()
@@ -611,6 +981,19 @@ final class LibraryStore {
 
     func decreaseGridSize() {
         setCellWidth(cellWidth - AppSettings.gridCellWidthStep)
+    }
+
+    private static func appliesShuffle(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder
+    ) -> Bool {
+        guard sort == .random else { return false }
+        switch filter {
+        case .recentlyAdded, .recentlyViewed:
+            return false
+        default:
+            return true
+        }
     }
 
     private static func clampCellWidth(_ width: Double) -> Double {

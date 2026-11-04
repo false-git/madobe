@@ -5,6 +5,7 @@ import SwiftUI
 struct MadobeApp: App {
     @State private var library = LibraryStore()
     @State private var viewer = ViewerState()
+    @State private var slideshow = SlideshowController()
 
     init() {
         // このアプリはウィンドウタブを使わない。標準の「Tab Barを表示」も不要。
@@ -16,6 +17,7 @@ struct MadobeApp: App {
             ContentView()
                 .environment(library)
                 .environment(viewer)
+                .environment(slideshow)
         }
         .defaultSize(width: 1_200, height: 800)
         .commands {
@@ -51,8 +53,13 @@ struct MadobeApp: App {
             ViewerWindow()
                 .environment(library)
                 .environment(viewer)
+                .environment(slideshow)
         }
         .defaultSize(width: 1_200, height: 800)
         .defaultLaunchBehavior(.suppressed)
+
+        Settings {
+            SettingsView()
+        }
     }
 }

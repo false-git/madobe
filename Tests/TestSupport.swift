@@ -62,19 +62,23 @@ func insertFile(
     size: Int64 = 100,
     mtime: Double = 1_000,
     isMissing: Bool = false,
-    sortKey: String? = nil
+    sortKey: String? = nil,
+    nameSortKey: String? = nil
 ) async throws -> Int64 {
     let fileName = URL(fileURLWithPath: path).lastPathComponent
-    let resolvedSortKey = sortKey ?? path.lowercased()
+    let resolvedSortKey = sortKey ?? SortKey.make(from: path)
+    let resolvedNameSortKey = nameSortKey ?? SortKey.make(fromName: fileName)
 
     return try await database.pool.write { db in
         let arguments: StatementArguments = [
-            imageID, path, folderID, fileName, size, mtime, isMissing, resolvedSortKey,
+            imageID, path, folderID, fileName, size, mtime, isMissing,
+            resolvedSortKey, resolvedNameSortKey,
         ]
         try db.execute(sql: """
             INSERT INTO image_files
-              (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              (image_id, path, folder_id, file_name, size, mtime,
+               is_missing, sort_key, name_sort_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: arguments)
         return db.lastInsertedRowID
     }

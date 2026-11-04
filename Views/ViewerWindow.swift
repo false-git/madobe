@@ -5,6 +5,7 @@ import os
 struct ViewerWindow: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ViewerState.self) private var viewer
+    @Environment(SlideshowController.self) private var slideshow
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -16,18 +17,46 @@ struct ViewerWindow: View {
     @State private var modeBeforeFullScreen: ImageDisplayMode?
     @State private var showsOverlayBeforeFullScreen: Bool?
     @State private var showsTagEditor = false
+    @State private var showsCollectionPicker = false
     @State private var viewTask: Task<Void, Never>?
     @State private var pendingViewImageID: Int64?
     @State private var recordedImageID: Int64?
 
+    /// スライドショー中は再生順、停止中はグリッドの表示順を使う。
+    /// 添字アクセスは毎回作らず、必要なときだけ `orderedPlaybackItems` を作る。
+    private var playbackItemCount: Int {
+        if slideshow.isActive, !slideshow.sequence.isEmpty {
+            return slideshow.sequence.count
+        }
+        return library.items.count
+    }
+
+    private var orderedPlaybackItems: [LibraryItem] {
+        guard slideshow.isActive, !slideshow.sequence.isEmpty else {
+            return library.items
+        }
+        let itemsByID = Dictionary(
+            uniqueKeysWithValues: library.items.map { ($0.id, $0) }
+        )
+        return slideshow.sequence.compactMap { itemsByID[$0] }
+    }
+
     private var currentIndex: Int? {
         guard let currentImageID = viewer.currentImageID else { return nil }
+
+        if slideshow.isActive, !slideshow.sequence.isEmpty {
+            if slideshow.currentImageID == currentImageID {
+                return slideshow.currentIndex
+            }
+            return slideshow.sequence.firstIndex(of: currentImageID)
+        }
+
         return library.items.firstIndex(where: { $0.id == currentImageID })
     }
 
     private var currentItem: LibraryItem? {
-        guard let currentIndex else { return nil }
-        return library.items[currentIndex]
+        guard let currentImageID = viewer.currentImageID else { return nil }
+        return library.items.first(where: { $0.id == currentImageID })
     }
 
     private struct LoadRequest: Equatable {
@@ -113,6 +142,11 @@ struct ViewerWindow: View {
                 .frame(width: 340)
             }
         }
+        .sheet(isPresented: $showsCollectionPicker) {
+            if let item = currentItem {
+                CollectionPickerView(imageIDs: [item.imageID])
+            }
+        }
         .onAppear {
             if viewer.currentImageID == nil {
                 viewer.currentImageID = library.items.first?.id
@@ -159,6 +193,7 @@ struct ViewerWindow: View {
             pendingViewImageID = nil
             recordedImageID = nil
             finishNavigationMeasurement(item: nil)
+            slideshow.stop()
         }
     }
 
@@ -219,7 +254,7 @@ struct ViewerWindow: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             if let currentIndex {
-                Text("\(currentIndex + 1) / \(library.items.count)")
+                Text("\(currentIndex + 1) / \(playbackItemCount)")
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.8))
             }
@@ -243,7 +278,70 @@ struct ViewerWindow: View {
                 .font(.caption)
             }
 
+            if let message = slideshow.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+
             Spacer()
+
+            Button {
+                toggleSlideshow()
+            } label: {
+                Image(systemName: slideshow.isPlaying ? "pause.fill" : "play.fill")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.white.opacity(0.85))
+            .help("スライドショー (Space)")
+
+            Menu {
+                ForEach([1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 30.0], id: \.self) { seconds in
+                    Button("\(Int(seconds))秒") {
+                        slideshow.setIntervalSeconds(seconds)
+                    }
+                }
+            } label: {
+                Text("\(Int(slideshow.intervalSeconds))秒")
+                    .font(.callout.monospacedDigit())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("スライドショーの間隔")
+
+            Button {
+                toggleShuffle(!slideshow.isShuffled)
+            } label: {
+                Image(systemName: "shuffle")
+                    .foregroundStyle(
+                        slideshow.isShuffled
+                            ? Color.accentColor
+                            : Color.white.opacity(0.7)
+                    )
+            }
+            .buttonStyle(.borderless)
+            .help("シャッフル")
+
+            Menu {
+                ForEach(SlideshowEndBehavior.allCases, id: \.self) { behavior in
+                    Button {
+                        slideshow.setEndBehavior(behavior)
+                    } label: {
+                        if slideshow.endBehavior == behavior {
+                            Label(behavior.label, systemImage: "checkmark")
+                        } else {
+                            Text(behavior.label)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: slideshow.endBehavior.systemImage)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("末尾動作")
 
             Picker(
                 "表示モード",
@@ -298,8 +396,13 @@ struct ViewerWindow: View {
     @MainActor
     private func load(request: LoadRequest) async {
         guard let item = currentItem else {
+            // コレクション切り替え中は前の画像を残し、黒画面を挟まない。
+            if slideshow.isTransitioning {
+                return
+            }
             image = nil
             isLoading = false
+            viewer.displayedImageID = nil
             return
         }
 
@@ -330,8 +433,12 @@ struct ViewerWindow: View {
                     height: decoded.pixelSize.height / request.scale
                 )
             )
+            viewer.displayedImageID = item.imageID
+            slideshow.noteDisplayed(imageID: item.imageID)
         } else {
             image = nil
+            viewer.displayedImageID = nil
+            await slideshow.noteDisplayFailed(imageID: item.imageID)
         }
         isLoading = false
 
@@ -364,11 +471,15 @@ struct ViewerWindow: View {
         guard request.mode != .actualSize, let index = currentIndex else { return }
 
         let displaySize = CGSize(width: request.width, height: request.height)
+        let items = orderedPlaybackItems
+        let forwardCount = slideshow.isPlaying
+            ? max(5, AppSettings.prefetchForwardCount)
+            : AppSettings.prefetchForwardCount
 
-        let forwardRequests = (1...AppSettings.prefetchForwardCount).compactMap { offset -> ImageRequest? in
+        let forwardRequests = (1...forwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index + offset
-            guard library.items.indices.contains(targetIndex) else { return nil }
-            return imageRequest(for: library.items[targetIndex])
+            guard items.indices.contains(targetIndex) else { return nil }
+            return imageRequest(for: items[targetIndex])
         }
         await ImageCache.shared.prefetch(
             forwardRequests,
@@ -381,8 +492,8 @@ struct ViewerWindow: View {
 
         let backwardRequests = (1...AppSettings.prefetchBackwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index - offset
-            guard library.items.indices.contains(targetIndex) else { return nil }
-            return imageRequest(for: library.items[targetIndex])
+            guard items.indices.contains(targetIndex) else { return nil }
+            return imageRequest(for: items[targetIndex])
         }
         await ImageCache.shared.prefetch(
             backwardRequests,
@@ -415,6 +526,9 @@ struct ViewerWindow: View {
         }
 
         switch event.keyCode {
+        case 49: // Space
+            toggleSlideshow()
+            return true
         case 123: // ←
             step(-1)
             return true
@@ -426,6 +540,7 @@ struct ViewerWindow: View {
                 // フルスクリーン中はウィンドウを閉じず、全画面を解除する。
                 NSApp.keyWindow?.toggleFullScreen(nil)
             } else {
+                slideshow.stop()
                 dismissWindow(id: "viewer")
             }
             return true
@@ -468,18 +583,99 @@ struct ViewerWindow: View {
                 return true
             }
             return false
+        case "c":
+            if currentItem != nil {
+                showsCollectionPicker = true
+                return true
+            }
+            return false
         default:
             return false
         }
     }
 
     private func step(_ delta: Int) {
-        guard let currentIndex else { return }
-        let next = min(max(currentIndex + delta, 0), library.items.count - 1)
+        let items = orderedPlaybackItems
+        guard let currentImageID = viewer.currentImageID,
+              let currentIndex = items.firstIndex(where: { $0.id == currentImageID }) else {
+            return
+        }
+
+        let next = min(max(currentIndex + delta, 0), items.count - 1)
         guard next != currentIndex else { return }
 
+        slideshow.noteManualAdvance()
         beginNavigationMeasurement()
-        viewer.currentImageID = library.items[next].id
+        viewer.currentImageID = items[next].id
+    }
+
+    private func toggleSlideshow() {
+        if slideshow.isPlaying {
+            slideshow.pause()
+        } else if slideshow.isPaused {
+            slideshow.resume()
+        } else {
+            startSlideshow()
+        }
+    }
+
+    private func startSlideshow(startingAt imageID: Int64? = nil) {
+        let imageIDs = library.items.map(\.id)
+        guard !imageIDs.isEmpty else { return }
+
+        let startID = imageID ?? viewer.currentImageID ?? imageIDs.first
+        slideshow.start(
+            imageIDs: imageIDs,
+            startingAt: startID,
+            canShuffle: library.sortOrder != .random,
+            isPlayable: { id in
+                guard let item = library.items.first(where: { $0.id == id }) else {
+                    return false
+                }
+                return library.isSourceAvailable(item)
+            },
+            isDisplayed: { id in
+                viewer.displayedImageID == id
+            },
+            onShow: { id in
+                viewer.currentImageID = id
+            },
+            onNextCollection: {
+                let originalFilter = library.filter
+                let candidates = library.collectionIDsAfterCurrent()
+                guard !candidates.isEmpty else {
+                    return nil
+                }
+
+                for nextID in candidates {
+                    await library.applyFilter(.collection(nextID))
+                    let hasPlayableItem = library.items.contains {
+                        library.isSourceAvailable($0)
+                    }
+                    if hasPlayableItem {
+                        return SlideshowSequenceSource(
+                            imageIDs: library.items.map(\.id),
+                            canShuffle: library.sortOrder != .random
+                        )
+                    }
+                }
+
+                // 行き先がすべて空なら元の一覧へ戻す。
+                await library.applyFilter(originalFilter)
+                return nil
+            }
+        )
+    }
+
+    private func toggleShuffle(_ value: Bool) {
+        let wasActive = slideshow.isActive
+        let currentID = viewer.currentImageID
+        slideshow.setShuffled(value)
+
+        if wasActive {
+            slideshow.stop()
+            startSlideshow(startingAt: currentID)
+        }
     }
 
     private func beginNavigationMeasurement() {

@@ -8,6 +8,7 @@ struct ScanFileInsert: Sendable, Equatable {
     let size: Int64
     let mtime: Double
     let sortKey: String
+    let nameSortKey: String
     let sha256: String
     let width: Int
     let height: Int

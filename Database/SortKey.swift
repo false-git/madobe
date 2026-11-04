@@ -5,7 +5,15 @@ enum SortKey {
     private static let digitWidth = 12
 
     static func make(from path: String) -> String {
-        let normalized = PathNormalizer.path(path).lowercased()
+        naturalKey(PathNormalizer.path(path).lowercased())
+    }
+
+    /// ファイル名だけの自然順キー。複数フォルダをまたぐ並びに使う。
+    static func make(fromName name: String) -> String {
+        naturalKey(PathNormalizer.path(name).lowercased())
+    }
+
+    private static func naturalKey(_ normalized: String) -> String {
         var result = ""
         var digits = ""
 

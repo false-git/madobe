@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 // M2のスキャン性能確認用CLI。アプリ本体と同じ Database / Scanner 実装を使う。
 //
@@ -18,6 +19,11 @@ struct LibraryBenchmark {
         var allowsMassMissing = false
         var benchmarkFilters = false
         var enumerateOnly = false
+        var collectionCount = 0
+        var collectionSize = 0
+        var seedImageCount = 0
+        var createV1Schema = false
+        var migrateOnly = false
     }
 
     static func main() async {
@@ -69,8 +75,30 @@ struct LibraryBenchmark {
             exit(1)
         }
 
+        if options.createV1Schema {
+            do {
+                try createV1Database(seedImageCount: options.seedImageCount)
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
+        }
+
         do {
+            let openStart = ContinuousClock.now
             let database = try LibraryDatabase(url: DatabaseLocation.databaseURL)
+            let openDuration = openStart.duration(to: .now)
+            print(String(
+                format: "db open: %.1fms (includes backup and migration)",
+                milliseconds(openDuration)
+            ))
+
+            if options.migrateOnly {
+                try database.pool.close()
+                return
+            }
+
             var knownFolders = try await database.fetchFolders()
             var allNewFileIDs: [Int64] = []
 
@@ -125,8 +153,21 @@ struct LibraryBenchmark {
                 }
             }
 
+            if options.seedImageCount > 0 {
+                let seeded = try await seedImages(database, count: options.seedImageCount)
+                print("seeded images: \(seeded)")
+            }
+
             if options.benchmarkFilters {
                 try await runFilterBenchmark(database)
+            }
+
+            if options.collectionCount > 0 {
+                try await runCollectionBenchmark(
+                    database,
+                    collectionCount: options.collectionCount,
+                    collectionSize: options.collectionSize
+                )
             }
 
             try database.pool.close()
@@ -186,6 +227,39 @@ struct LibraryBenchmark {
             case "--enumerate-only":
                 options.enumerateOnly = true
 
+            case "--collections":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value > 0 else {
+                    throw BenchmarkError.missingValue("--collections")
+                }
+                options.collectionCount = value
+
+            case "--collection-size":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value > 0 else {
+                    throw BenchmarkError.missingValue("--collection-size")
+                }
+                options.collectionSize = value
+
+            case "--seed-images":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value >= 0 else {
+                    throw BenchmarkError.missingValue("--seed-images")
+                }
+                options.seedImageCount = value
+
+            case "--create-v1":
+                options.createV1Schema = true
+
+            case "--migrate-only":
+                options.migrateOnly = true
+
             case "--help", "-h":
                 printUsage()
                 exit(0)
@@ -197,14 +271,14 @@ struct LibraryBenchmark {
             index += 1
         }
 
-        guard !options.folders.isEmpty else {
+        guard !options.folders.isEmpty || options.createV1Schema || options.migrateOnly else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--create-v1] [--migrate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -234,6 +308,169 @@ struct LibraryBenchmark {
             let count = try await database.fetchCount(filter: entry.filter)
             print("filter \(entry.name): items=\(items.count) count=\(count) query=\(String(format: "%.1f", elapsed))ms")
         }
+    }
+
+    /// M3の移行計測用に、v1スキーマのDBと合成画像行を作る。
+    private static func createV1Database(seedImageCount: Int) throws {
+        let databaseURL = DatabaseLocation.databaseURL
+        let dataRoot = DatabaseLocation.dataRootURL
+        try FileManager.default.createDirectory(
+            at: dataRoot,
+            withIntermediateDirectories: true
+        )
+
+        for suffix in ["", "-wal", "-shm"] {
+            let url = URL(fileURLWithPath: databaseURL.path + suffix)
+            try? FileManager.default.removeItem(at: url)
+        }
+        let backupDirectory = dataRoot.appending(
+            path: DatabaseBackup.directoryName,
+            directoryHint: .isDirectory
+        )
+        try? FileManager.default.removeItem(at: backupDirectory)
+
+        let queue = try DatabaseQueue(path: databaseURL.path)
+        try Migrations.v1OnlyMigrator.migrate(queue)
+
+        try queue.write { db in
+            try db.execute(
+                sql: "INSERT INTO folders (path, added_at) VALUES (?, ?)",
+                arguments: ["/tmp/madobe-bench-v1", ISO8601Timestamp.now()]
+            )
+            let folderID = db.lastInsertedRowID
+
+            let imageStatement = try db.makeStatement(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, 10, 10, 'png', 0, 0, ?, 0)
+                """)
+            let fileStatement = try db.makeStatement(sql: """
+                INSERT INTO image_files
+                  (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
+                VALUES (?, ?, ?, ?, 100, ?, 0, ?)
+                """)
+            let addedAt = ISO8601Timestamp.now()
+
+            for index in 0..<seedImageCount {
+                try imageStatement.execute(
+                    arguments: ["bench-v1-\(index)", addedAt]
+                )
+                let imageID = db.lastInsertedRowID
+                let fileName = String(format: "img%05d.png", index)
+                let path = "/tmp/madobe-bench-v1/\(fileName)"
+                try fileStatement.execute(arguments: [
+                    imageID, path, folderID, fileName,
+                    Double(index), SortKey.make(from: path),
+                ])
+            }
+        }
+        try queue.close()
+
+        print("created v1 database: images=\(seedImageCount) path=\(databaseURL.path)")
+    }
+
+    /// コレクション計測用に、ファイル実体を持たない画像行をDBへ直接入れる。
+    /// 走査性能ではなく、クエリと並べ替えの性能を測るためのもの。
+    private static func seedImages(
+        _ database: LibraryDatabase,
+        count: Int
+    ) async throws -> Int {
+        try await database.pool.write { db in
+            let statement = try db.makeStatement(sql: """
+                INSERT OR IGNORE INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, 10, 10, 'png', 0, 0, ?, 0)
+                """)
+            let addedAt = ISO8601Timestamp.now()
+            var inserted = 0
+            for index in 0..<count {
+                try statement.execute(arguments: ["bench-seed-\(index)", addedAt])
+                inserted += db.changesCount
+            }
+            return inserted
+        }
+    }
+
+    private static func runCollectionBenchmark(
+        _ database: LibraryDatabase,
+        collectionCount: Int,
+        collectionSize: Int
+    ) async throws {
+        let needed = collectionCount * collectionSize
+        let imageIDs = try await database.pool.read { db in
+            try Int64.fetchAll(
+                db,
+                sql: "SELECT id FROM images ORDER BY id ASC LIMIT ?",
+                arguments: [needed]
+            )
+        }
+
+        guard !imageIDs.isEmpty else {
+            print("collections: no images")
+            return
+        }
+
+        print("collections: requested=\(needed) available=\(imageIDs.count)")
+
+        for collectionIndex in 0..<collectionCount {
+            let start = collectionIndex * collectionSize
+            guard start < imageIDs.count else { break }
+            let end = min(start + collectionSize, imageIDs.count)
+            let slice = Array(imageIDs[start..<end])
+
+            let collection = try await database.createCollection(
+                name: String(format: "bench-%03d", collectionIndex)
+            )
+            guard let collectionID = collection.id else { continue }
+
+            let addStart = ContinuousClock.now
+            let added = try await database.addImages(slice, toCollection: collectionID)
+            let addDuration = addStart.duration(to: .now)
+
+            let queryStart = ContinuousClock.now
+            let items = try await database.fetchItems(
+                filter: .collection(collectionID),
+                sort: .manual
+            )
+            let queryDuration = queryStart.duration(to: .now)
+            let count = try await database.fetchCount(filter: .collection(collectionID))
+
+            let moveStart = ContinuousClock.now
+            let moved = try await database.moveImages(
+                inCollection: collectionID,
+                moving: [slice[slice.count - 1]],
+                toIndex: 0
+            )
+            let moveDuration = moveStart.duration(to: .now)
+
+            let removeStart = ContinuousClock.now
+            let removed = try await database.removeImages(
+                [moved.first ?? slice[0]],
+                fromCollection: collectionID
+            )
+            let removeDuration = removeStart.duration(to: .now)
+
+            print(String(
+                format: "collection %d: items=%d added=%d query=%.1fms move=%.1fms remove=%.1fms count=%d moved=%d removed=%d",
+                collectionIndex,
+                items.count,
+                added.added,
+                milliseconds(queryDuration),
+                milliseconds(moveDuration),
+                milliseconds(removeDuration),
+                count,
+                moved.count,
+                removed
+            ))
+        }
+
+        let countsStart = ContinuousClock.now
+        let counts = try await database.fetchCollectionCounts()
+        print(String(
+            format: "collection counts: collections=%d query=%.1fms",
+            counts.count,
+            milliseconds(countsStart.duration(to: .now))
+        ))
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {

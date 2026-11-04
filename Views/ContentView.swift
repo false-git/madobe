@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ViewerState.self) private var viewer
+    @Environment(SlideshowController.self) private var slideshow
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -34,6 +35,7 @@ struct ContentView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
+                slideshow.stop()
                 library.chooseFolders()
             } label: {
                 Label("フォルダを登録", systemImage: "folder.badge.plus")
@@ -55,6 +57,8 @@ struct ContentView: View {
                     library.cancelScan()
                 }
             }
+
+            SortMenu()
 
             Slider(
                 value: Binding(
@@ -125,4 +129,5 @@ struct ContentView: View {
     ContentView()
         .environment(LibraryStore.preview)
         .environment(ViewerState())
+        .environment(SlideshowController())
 }
