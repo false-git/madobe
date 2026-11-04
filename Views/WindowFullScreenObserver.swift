@@ -29,6 +29,7 @@ struct WindowFullScreenObserver: NSViewRepresentable {
         private weak var window: NSWindow?
         private var observers: [NSObjectProtocol] = []
         private var attachTask: Task<Void, Never>?
+        private var reconfigureTask: Task<Void, Never>?
         private var retryCount = 0
 
         init(isFullScreen: Binding<Bool>) {
@@ -38,6 +39,7 @@ struct WindowFullScreenObserver: NSViewRepresentable {
         func attach(to view: NSView) {
             if let window, view.window === window {
                 configureForFullScreen(window)
+                scheduleReconfigure(window)
                 return
             }
 
@@ -54,6 +56,7 @@ struct WindowFullScreenObserver: NSViewRepresentable {
             detach()
             self.window = window
             configureForFullScreen(window)
+            scheduleReconfigure(window)
             isFullScreen.wrappedValue = window.styleMask.contains(.fullScreen)
 
             let center = NotificationCenter.default
@@ -75,6 +78,26 @@ struct WindowFullScreenObserver: NSViewRepresentable {
                     MainActor.assumeIsolated {
                         self?.isFullScreen.wrappedValue = false
                     }
+                },
+                center.addObserver(
+                    forName: NSWindow.didBecomeKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let window else { return }
+                        self.configureForFullScreen(window)
+                    }
+                },
+                center.addObserver(
+                    forName: NSWindow.didBecomeMainNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let window else { return }
+                        self.configureForFullScreen(window)
+                    }
                 }
             ]
         }
@@ -82,6 +105,8 @@ struct WindowFullScreenObserver: NSViewRepresentable {
         func detach() {
             attachTask?.cancel()
             attachTask = nil
+            reconfigureTask?.cancel()
+            reconfigureTask = nil
             retryCount = 0
 
             let center = NotificationCenter.default
@@ -96,7 +121,20 @@ struct WindowFullScreenObserver: NSViewRepresentable {
         /// フルスクリーンではなくズームになる。通常のプライマリウィンドウと同じ扱いにする。
         private func configureForFullScreen(_ window: NSWindow) {
             window.collectionBehavior.remove([.fullScreenNone, .fullScreenAuxiliary, .auxiliary])
-            window.collectionBehavior.insert([.fullScreenPrimary, .primary])
+            window.collectionBehavior.insert([.fullScreenPrimary, .managed, .primary])
+        }
+
+        /// SwiftUIがウィンドウ生成後にcollectionBehaviorを戻すことがあるため、
+        /// 表示直後の数回だけ再適用する。
+        private func scheduleReconfigure(_ window: NSWindow) {
+            reconfigureTask?.cancel()
+            reconfigureTask = Task { @MainActor [weak self, weak window] in
+                for delay in [100, 500, 1_200] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard !Task.isCancelled, let self, let window else { return }
+                    self.configureForFullScreen(window)
+                }
+            }
         }
 
         private func scheduleRetry(for view: NSView) {
