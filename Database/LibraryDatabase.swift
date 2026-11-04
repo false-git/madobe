@@ -84,6 +84,70 @@ final class LibraryDatabase: Sendable {
         }
     }
 
+    // MARK: - Scanning
+
+    /// スキャン結果をまとめて登録する。M2-2では既存パスをスキップするだけ。
+    /// 変更・移動・missingの判定はM2-3で追加する。
+    @discardableResult
+    func insertScannedFiles(
+        _ files: [ScanFileInsert],
+        addedAt: String = ISO8601Timestamp.now()
+    ) async throws -> ScanInsertSummary {
+        guard !files.isEmpty else { return ScanInsertSummary() }
+
+        return try await pool.write { db in
+            var summary = ScanInsertSummary()
+
+            for file in files {
+                let existingImageID = try Int64.fetchOne(
+                    db,
+                    sql: "SELECT image_id FROM image_files WHERE path = ?",
+                    arguments: [file.path]
+                )
+                if existingImageID != nil {
+                    summary.skippedExistingPaths += 1
+                    continue
+                }
+
+                let knownImageID = try Int64.fetchOne(
+                    db,
+                    sql: "SELECT id FROM images WHERE sha256 = ?",
+                    arguments: [file.sha256]
+                )
+
+                let imageID: Int64
+                if let knownImageID {
+                    imageID = knownImageID
+                    summary.duplicateContents += 1
+                } else {
+                    let imageArguments: StatementArguments = [
+                        file.sha256, file.width, file.height, file.format, addedAt,
+                    ]
+                    try db.execute(sql: """
+                        INSERT INTO images
+                          (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                        VALUES (?, ?, ?, ?, 0, 0, ?, 0)
+                        """, arguments: imageArguments)
+                    imageID = db.lastInsertedRowID
+                    summary.insertedImages += 1
+                }
+
+                let fileArguments: StatementArguments = [
+                    imageID, file.path, file.folderID, file.fileName,
+                    file.size, file.mtime, file.sortKey,
+                ]
+                try db.execute(sql: """
+                    INSERT INTO image_files
+                      (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    """, arguments: fileArguments)
+                summary.insertedFiles += 1
+            }
+
+            return summary
+        }
+    }
+
     // MARK: - Library items
 
     func fetchItems(filter: LibraryFilter) async throws -> [LibraryItem] {

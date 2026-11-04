@@ -2,9 +2,7 @@ import Foundation
 
 /// M1 のフォルダ直読み。M2 で DB ベースのスキャナに置き換える。
 enum FolderScanner {
-    static let supportedExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "heic", "gif",
-    ]
+    static let supportedExtensions = ScanRules.supportedExtensions
 
     static func imageURLs(in folder: URL) throws -> [URL] {
         let keys: [URLResourceKey] = [.isRegularFileKey]

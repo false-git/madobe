@@ -76,6 +76,24 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Madobe.app/Contents/MacOS/Madobe"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  MadobeBench:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Database
+        excludes: [".gitkeep"]
+      - path: Scanner
+      - path: Library/LibraryFilter.swift
+      - path: Library/LibraryItem.swift
+      - path: Tools/library-benchmark.swift
+    dependencies:
+      - package: GRDB
+        product: GRDB
+    settings:
+      base:
+        PRODUCT_NAME: MadobeBench
+        GENERATE_INFOPLIST_FILE: NO
+
 schemes:
   Madobe:
     build:
@@ -87,5 +105,14 @@ schemes:
       config: Debug
       targets:
         - MadobeTests
+    archive:
+      config: Release
+
+  MadobeBench:
+    build:
+      targets:
+        MadobeBench: all
+    run:
+      config: Release
     archive:
       config: Release
