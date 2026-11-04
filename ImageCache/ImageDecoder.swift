@@ -23,6 +23,9 @@ enum ImageDecoder {
 
     /// 表示先のピクセルサイズに合わせたダウンサンプルデコード。
     static func downsample(url: URL, maxPixelSize: Int) -> DecodedImage? {
+        let interval = PerformanceLog.signposter.beginInterval("image.downsample")
+        defer { PerformanceLog.signposter.endInterval("image.downsample", interval) }
+
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
             return nil
@@ -42,6 +45,9 @@ enum ImageDecoder {
 
     /// 原寸表示モード用のフルデコード。
     static func fullDecode(url: URL) -> DecodedImage? {
+        let interval = PerformanceLog.signposter.beginInterval("image.fullDecode")
+        defer { PerformanceLog.signposter.endInterval("image.fullDecode", interval) }
+
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
             return nil

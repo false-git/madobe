@@ -4,6 +4,19 @@ import Foundation
 enum AppSettings {
     static let cacheFolderName = "Madobe"
 
+    /// 通常は `~/Library/Caches/Madobe`。
+    /// ベンチマーク時のみ `MADOBE_CACHE_ROOT` でキャッシュ先を分離できる。
+    static var cacheRootURL: URL {
+        if let override = ProcessInfo.processInfo.environment["MADOBE_CACHE_ROOT"],
+           !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appending(path: cacheFolderName, directoryHint: .isDirectory)
+    }
+
     /// SPEC §8.1: サムネイルディスクキャッシュの上限（既定2GB）
     static let thumbnailCacheLimitBytes: Int64 = 2 * 1024 * 1024 * 1024
     /// サムネイルJPEGのメモリキャッシュ上限（表示用デコードの512MBとは別枠）
@@ -11,9 +24,16 @@ enum AppSettings {
 
     /// SPEC §8.2: 表示用デコード画像のメモリキャッシュ上限（既定512MB）
     static let imageMemoryCacheLimitBytes = 512 * 1024 * 1024
-    /// SPEC §8.2: 先読み枚数（既定：前方3・後方2）
-    static let prefetchForwardCount = 3
-    static let prefetchBackwardCount = 2
+    /// SPEC §8.2: 先読み枚数（既定：前方3・後方2）。UserDefaultsで調整可能。
+    static var prefetchForwardCount: Int {
+        let value = UserDefaults.standard.integer(forKey: "prefetchForwardCount")
+        return value > 0 ? value : 3
+    }
+
+    static var prefetchBackwardCount: Int {
+        let value = UserDefaults.standard.integer(forKey: "prefetchBackwardCount")
+        return value > 0 ? value : 2
+    }
 
     static let viewerResizeQuantumPoints: Double = 64
 

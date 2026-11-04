@@ -38,6 +38,18 @@ struct ThumbnailCell: View {
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .contentShape(Rectangle())
         .task(id: Request(url: url, longEdge: longEdge)) {
+            let start = ContinuousClock.now
+            let interval = PerformanceLog.signposter.beginInterval("thumbnail.load")
+            defer {
+                PerformanceLog.signposter.endInterval("thumbnail.load", interval)
+                if PerformanceLog.isEnabled {
+                    let milliseconds = PerformanceLog.milliseconds(start.duration(to: .now))
+                    PerformanceLog.logger.info(
+                        "thumbnail.load \(milliseconds, privacy: .public)ms \(url.lastPathComponent, privacy: .public)"
+                    )
+                }
+            }
+
             didFail = false
 
             guard let data = await ThumbnailStore.shared.thumbnailData(for: url, size: longEdge),

@@ -61,6 +61,28 @@ actor ImageCache {
         return decoded
     }
 
+    /// 先読み。表示中画像より低い優先度で、複数枚を並列にデコードする。
+    func prefetch(
+        _ urls: [URL],
+        displaySize: CGSize,
+        scale: CGFloat,
+        mode: ImageDisplayMode
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            for url in urls {
+                group.addTask {
+                    _ = await self.image(
+                        for: url,
+                        displaySize: displaySize,
+                        scale: scale,
+                        mode: mode,
+                        priority: .utility
+                    )
+                }
+            }
+        }
+    }
+
     private func pixelSize(for url: URL, fingerprint: String) async -> CGSize? {
         if let cached = pixelSizes[fingerprint] {
             return cached

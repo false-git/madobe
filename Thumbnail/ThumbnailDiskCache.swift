@@ -13,10 +13,7 @@ actor ThumbnailDiskCache {
     }
 
     nonisolated static func defaultRootURL() -> URL {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return caches
-            .appending(path: AppSettings.cacheFolderName, directoryHint: .isDirectory)
+        AppSettings.cacheRootURL
             .appending(path: "thumbs", directoryHint: .isDirectory)
     }
 

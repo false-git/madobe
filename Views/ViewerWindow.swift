@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import os
 
 struct ViewerWindow: View {
     @Environment(BrowserState.self) private var browser
@@ -10,6 +11,8 @@ struct ViewerWindow: View {
     @State private var image: NSImage?
     @State private var imagePixelSize: CGSize?
     @State private var isLoading = false
+    @State private var navigationStart: ContinuousClock.Instant?
+    @State private var navigationInterval: OSSignpostIntervalState?
 
     private var currentIndex: Int? {
         guard !browser.imageURLs.isEmpty else { return nil }
@@ -70,6 +73,9 @@ struct ViewerWindow: View {
         .preferredColorScheme(.dark)
         .onChange(of: browser.imageURLs) { _, urls in
             viewer.index = urls.isEmpty ? 0 : min(viewer.index, urls.count - 1)
+        }
+        .onDisappear {
+            finishNavigationMeasurement(url: nil)
         }
     }
 
@@ -210,6 +216,8 @@ struct ViewerWindow: View {
         }
         isLoading = false
 
+        finishNavigationMeasurement(url: url)
+
         await prefetch(around: request)
     }
 
@@ -218,22 +226,31 @@ struct ViewerWindow: View {
         guard request.mode != .actualSize, let index = currentIndex else { return }
 
         let urls = browser.imageURLs
-        var offsets = Array(1...AppSettings.prefetchForwardCount)
-        offsets += Array(1...AppSettings.prefetchBackwardCount).map { -$0 }
+        let displaySize = CGSize(width: request.width, height: request.height)
 
-        for offset in offsets {
-            guard !Task.isCancelled else { return }
+        let forwardURLs = (1...AppSettings.prefetchForwardCount).compactMap { offset -> URL? in
             let targetIndex = index + offset
-            guard urls.indices.contains(targetIndex) else { continue }
-
-            _ = await ImageCache.shared.image(
-                for: urls[targetIndex],
-                displaySize: CGSize(width: request.width, height: request.height),
-                scale: request.scale,
-                mode: request.mode,
-                priority: .utility
-            )
+            return urls.indices.contains(targetIndex) ? urls[targetIndex] : nil
         }
+        await ImageCache.shared.prefetch(
+            forwardURLs,
+            displaySize: displaySize,
+            scale: request.scale,
+            mode: request.mode
+        )
+
+        guard !Task.isCancelled else { return }
+
+        let backwardURLs = (1...AppSettings.prefetchBackwardCount).compactMap { offset -> URL? in
+            let targetIndex = index - offset
+            return urls.indices.contains(targetIndex) ? urls[targetIndex] : nil
+        }
+        await ImageCache.shared.prefetch(
+            backwardURLs,
+            displaySize: displaySize,
+            scale: request.scale,
+            mode: request.mode
+        )
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -277,7 +294,32 @@ struct ViewerWindow: View {
         guard !browser.imageURLs.isEmpty else { return }
         let next = min(max(viewer.index + delta, 0), browser.imageURLs.count - 1)
         guard next != viewer.index else { return }
+
+        beginNavigationMeasurement()
         viewer.index = next
+    }
+
+    private func beginNavigationMeasurement() {
+        if let navigationInterval {
+            PerformanceLog.signposter.endInterval("viewer.navigation", navigationInterval)
+        }
+        navigationStart = .now
+        navigationInterval = PerformanceLog.signposter.beginInterval("viewer.navigation")
+    }
+
+    private func finishNavigationMeasurement(url: URL?) {
+        if let navigationStart, PerformanceLog.isEnabled {
+            let milliseconds = PerformanceLog.milliseconds(navigationStart.duration(to: .now))
+            PerformanceLog.logger.info(
+                "viewer.navigation \(milliseconds, privacy: .public)ms \(url?.lastPathComponent ?? "-", privacy: .public)"
+            )
+        }
+        navigationStart = nil
+
+        if let interval = navigationInterval {
+            PerformanceLog.signposter.endInterval("viewer.navigation", interval)
+            navigationInterval = nil
+        }
     }
 }
 
