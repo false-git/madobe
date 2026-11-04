@@ -9,14 +9,33 @@ actor LibraryService {
     }
 
     func fetchItems(
+        query: LibraryQuery,
+        sort: LibrarySortOrder = .fileName
+    ) async throws -> [LibraryItem] {
+        try await database.fetchItems(query: query, sort: sort)
+    }
+
+    func fetchItems(
         filter: LibraryFilter,
         sort: LibrarySortOrder = .fileName
     ) async throws -> [LibraryItem] {
         try await database.fetchItems(filter: filter, sort: sort)
     }
 
+    func fetchCount(query: LibraryQuery) async throws -> Int {
+        try await database.fetchCount(query: query)
+    }
+
     func fetchCount(filter: LibraryFilter) async throws -> Int {
         try await database.fetchCount(filter: filter)
+    }
+
+    func fetchModels() async throws -> [String] {
+        try await database.fetchModels()
+    }
+
+    func fetchMetadata(imageID: Int64) async throws -> ImageMetadataRecord? {
+        try await database.fetchMetadata(imageID: imageID)
     }
 
     func fetchCollections() async throws -> [CollectionRecord] {

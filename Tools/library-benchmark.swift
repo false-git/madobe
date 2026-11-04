@@ -27,6 +27,7 @@ struct LibraryBenchmark {
         var createV2Schema = false
         var migrateOnly = false
         var benchmarkMetadata = false
+        var benchmarkSearch = false
     }
 
     static func main() async {
@@ -176,6 +177,10 @@ struct LibraryBenchmark {
                 try await runMetadataBenchmark(database)
             }
 
+            if options.benchmarkSearch {
+                try await runSearchBenchmark(database)
+            }
+
             if options.benchmarkFilters {
                 try await runFilterBenchmark(database)
             }
@@ -290,6 +295,9 @@ struct LibraryBenchmark {
             case "--metadata":
                 options.benchmarkMetadata = true
 
+            case "--search":
+                options.benchmarkSearch = true
+
             case "--migrate-only":
                 options.migrateOnly = true
 
@@ -309,14 +317,15 @@ struct LibraryBenchmark {
             || options.createV2Schema
             || options.migrateOnly
             || options.seedMetadataCount > 0
-            || options.benchmarkMetadata else {
+            || options.benchmarkMetadata
+            || options.benchmarkSearch else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--migrate-only] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -444,7 +453,8 @@ struct LibraryBenchmark {
                 UPDATE images
                 SET prompt = ?, negative_prompt = ?, seed = ?, model = ?,
                     sampler = ?, steps = ?, cfg_scale = ?, loras = ?,
-                    raw_parameters = ?, metadata_state = 1, metadata_parser_version = ?
+                    raw_parameters = ?, rating = ?, metadata_state = 1,
+                    metadata_parser_version = ?
                 WHERE id = ?
                 """)
             for (index, id) in ids.enumerated() {
@@ -462,6 +472,7 @@ struct LibraryBenchmark {
                         LoraEntry(name: "lora-\(index % 5)", weight: 0.8),
                     ]),
                     raw,
+                    index % 6,
                     MetadataParserVersion.current,
                     id,
                 ])
@@ -500,6 +511,44 @@ struct LibraryBenchmark {
         MetadataState.allCases.map { state in
             "\(state)=\(counts[state] ?? 0)"
         }.joined(separator: " ")
+    }
+
+    private static func runSearchBenchmark(_ database: LibraryDatabase) async throws {
+        let queries: [(String, LibraryQuery)] = [
+            ("prompt", LibraryQuery(searchText: "bench")),
+            ("prompt2", LibraryQuery(searchText: "masterpiece")),
+            ("model", LibraryQuery(model: "model-0")),
+            ("seed", LibraryQuery(seed: 1_000)),
+            ("lora", LibraryQuery(loraName: "lora-1")),
+            ("rating4", LibraryQuery(minimumRating: 4)),
+            ("combined", LibraryQuery(
+                searchText: "bench",
+                model: "model-0",
+                minimumRating: 4
+            )),
+        ]
+
+        for (name, query) in queries {
+            let start = ContinuousClock.now
+            let items = try await database.fetchItems(query: query)
+            let duration = start.duration(to: .now)
+            let count = try await database.fetchCount(query: query)
+            print(String(
+                format: "search %@: items=%d count=%d query=%.1fms",
+                name,
+                items.count,
+                count,
+                milliseconds(duration)
+            ))
+        }
+
+        let start = ContinuousClock.now
+        let models = try await database.fetchModels()
+        print(String(
+            format: "search models: count=%d query=%.1fms",
+            models.count,
+            milliseconds(start.duration(to: .now))
+        ))
     }
 
     /// コレクション計測用に、ファイル実体を持たない画像行をDBへ直接入れる。

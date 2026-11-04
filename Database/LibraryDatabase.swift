@@ -532,14 +532,20 @@ final class LibraryDatabase: Sendable {
     // MARK: - Library items
 
     func fetchItems(
-        filter: LibraryFilter,
+        query: LibraryQuery,
         sort: LibrarySortOrder = .fileName
     ) async throws -> [LibraryItem] {
-        try await pool.read { db in
-            let (fromSQL, filterClause, filterArguments) = Self.filterSQL(filter)
-            var arguments: [Int64] = [Self.preferredFolderID(for: filter) ?? -1]
-            arguments.append(contentsOf: filterArguments)
+        let parts = Self.queryParts(query)
+        var values: [(any DatabaseValueConvertible)?] = [
+            Self.preferredFolderID(for: query.filter) ?? -1,
+        ]
+        values.append(contentsOf: parts.arguments)
+        let fromSQL = parts.fromSQL
+        let whereSQL = parts.whereSQL
+        let orderSQL = Self.orderSQL(filter: query.filter, sort: sort)
+        let arguments = QueryArguments(values: values)
 
+        return try await pool.read { db in
             let sql = """
             SELECT
               i.id AS image_id,
@@ -569,33 +575,58 @@ final class LibraryDatabase: Sendable {
                 f2.id ASC
               LIMIT 1
             )
-            WHERE \(filterClause)
-            ORDER BY \(Self.orderSQL(filter: filter, sort: sort))
+            WHERE \(whereSQL)
+            ORDER BY \(orderSQL)
             """
 
-            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+            let rows = try Row.fetchAll(
+                db,
+                sql: sql,
+                arguments: StatementArguments(arguments.values)
+            )
             return rows.map(Self.makeItem)
         }
     }
 
-    func fetchCount(filter: LibraryFilter) async throws -> Int {
-        if case .collection(let collectionID) = filter {
-            return try await pool.read { db in
-                try Int.fetchOne(
-                    db,
-                    sql: "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?",
-                    arguments: [collectionID]
-                ) ?? 0
-            }
-        }
+    /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
+    func fetchItems(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder = .fileName
+    ) async throws -> [LibraryItem] {
+        try await fetchItems(query: LibraryQuery(filter: filter), sort: sort)
+    }
 
+    func fetchCount(query: LibraryQuery) async throws -> Int {
+        let parts = Self.queryParts(query)
+        let fromSQL = parts.fromSQL
+        let whereSQL = parts.whereSQL
+        let arguments = QueryArguments(values: parts.arguments)
         return try await pool.read { db in
-            let (_, filterClause, arguments) = Self.filterSQL(filter)
-            return try Int.fetchOne(
+            try Int.fetchOne(
                 db,
-                sql: "SELECT COUNT(*) FROM images i WHERE \(filterClause)",
-                arguments: StatementArguments(arguments)
+                sql: "SELECT COUNT(*) FROM \(fromSQL) WHERE \(whereSQL)",
+                arguments: StatementArguments(arguments.values)
             ) ?? 0
+        }
+    }
+
+    /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
+    func fetchCount(filter: LibraryFilter) async throws -> Int {
+        try await fetchCount(query: LibraryQuery(filter: filter))
+    }
+
+    func fetchModels() async throws -> [String] {
+        try await pool.read { db in
+            try String.fetchAll(
+                db,
+                sql: """
+                    SELECT DISTINCT model
+                    FROM images
+                    WHERE model IS NOT NULL AND model <> ''
+                    ORDER BY model COLLATE NOCASE
+                    LIMIT 500
+                    """
+            )
         }
     }
 
@@ -644,6 +675,66 @@ final class LibraryDatabase: Sendable {
                 [collectionID]
             )
         }
+    }
+
+    private struct QueryParts {
+        let fromSQL: String
+        let whereSQL: String
+        let arguments: [(any DatabaseValueConvertible)?]
+    }
+
+    /// GRDBの引数配列はexistentialを含むため、読み取りクロージャへ渡す用に包む。
+    private struct QueryArguments: @unchecked Sendable {
+        let values: [(any DatabaseValueConvertible)?]
+    }
+
+    private static func queryParts(_ query: LibraryQuery) -> QueryParts {
+        let (baseFrom, filterClause, filterArguments) = filterSQL(query.filter)
+        var fromSQL = baseFrom
+        var clauses = [filterClause]
+        var arguments: [(any DatabaseValueConvertible)?] = filterArguments.map {
+            $0 as (any DatabaseValueConvertible)?
+        }
+
+        if let ftsQuery = FTSQueryBuilder.make(query.normalizedSearchText) {
+            fromSQL += " JOIN images_fts ON images_fts.rowid = i.id"
+            clauses.append("images_fts MATCH ?")
+            arguments.append(ftsQuery)
+        }
+
+        if let model = query.normalizedModel {
+            clauses.append("i.model = ?")
+            arguments.append(model)
+        }
+
+        if let seed = query.seed {
+            clauses.append("i.seed = ?")
+            arguments.append(seed)
+        }
+
+        if let rating = query.effectiveMinimumRating {
+            clauses.append("i.rating >= ?")
+            arguments.append(rating)
+        }
+
+        if let lora = query.normalizedLoraName {
+            clauses.append("""
+                i.loras IS NOT NULL
+                AND json_valid(i.loras)
+                AND EXISTS (
+                  SELECT 1
+                  FROM json_each(i.loras) j
+                  WHERE instr(lower(json_extract(j.value, '$.name')), lower(?)) > 0
+                )
+                """)
+            arguments.append(lora)
+        }
+
+        return QueryParts(
+            fromSQL: fromSQL,
+            whereSQL: clauses.joined(separator: " AND "),
+            arguments: arguments
+        )
     }
 
     private static func orderSQL(filter: LibraryFilter, sort: LibrarySortOrder) -> String {

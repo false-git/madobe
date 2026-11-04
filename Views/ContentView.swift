@@ -26,6 +26,9 @@ struct ContentView: View {
         .task {
             await library.start()
         }
+        .onChange(of: library.query) { _, _ in
+            slideshow.stop()
+        }
         .overlay(alignment: .top) {
             banners
         }
@@ -34,6 +37,9 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            SearchField()
+            SearchFilterButton()
+
             Button {
                 slideshow.stop()
                 library.chooseFolders()

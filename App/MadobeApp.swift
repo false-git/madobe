@@ -40,6 +40,13 @@ struct MadobeApp: App {
                 .keyboardShortcut("-", modifiers: .command)
             }
 
+            CommandGroup(after: .textEditing) {
+                Button("検索") {
+                    library.requestSearchFocus()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+            }
+
             CommandMenu("ライブラリ") {
                 Button("再スキャン") {
                     library.rescanAll()

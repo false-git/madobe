@@ -10,7 +10,11 @@ final class LibraryStore {
     private(set) var service: LibraryService?
     private(set) var openError: String?
 
-    var filter: LibraryFilter = .all
+    private(set) var query = LibraryQuery()
+    var filter: LibraryFilter {
+        get { query.filter }
+        set { query.filter = newValue }
+    }
     var sortOrder: LibrarySortOrder
     private let defaults: UserDefaults
     private let sessionShuffle = SessionShuffle()
@@ -23,6 +27,8 @@ final class LibraryStore {
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var tagFocusRequest = 0
+    private(set) var searchFocusRequest = 0
+    private(set) var modelSuggestions: [String] = []
     private(set) var selection = SelectionState.empty
 
     var selectedImageIDs: Set<Int64> { selection.ids }
@@ -49,6 +55,7 @@ final class LibraryStore {
     private var lastItemReload = Date.distantPast
     private var reloadGeneration = 0
     private var countsGeneration = 0
+    private var searchTask: Task<Void, Never>?
 
     var cellWidth: Double {
         didSet {
@@ -142,6 +149,94 @@ final class LibraryStore {
         } else {
             sortOrder = librarySortOrder
         }
+    }
+
+    // MARK: - Search
+
+    var searchText: String { query.searchText }
+
+    var isSearchActive: Bool { query.isActive }
+
+    func setSearchText(_ text: String) {
+        let clamped = String(text.prefix(200))
+        guard query.searchText != clamped else { return }
+        query.searchText = clamped
+        selection = .empty
+        scheduleSearchReload()
+    }
+
+    func applySearchTextNow() {
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func applySearchFilters(
+        model: String?,
+        seed: Int64?,
+        loraName: String?,
+        minimumRating: Int?
+    ) {
+        let newModel = normalizedOptionalText(model)
+        let newLora = normalizedOptionalText(loraName)
+        let newRating = minimumRating.flatMap { value in
+            value > 0 ? min(max(value, 1), 5) : nil
+        }
+
+        guard query.model != newModel
+            || query.seed != seed
+            || query.loraName != newLora
+            || query.minimumRating != newRating else {
+            return
+        }
+
+        query.model = newModel
+        query.seed = seed
+        query.loraName = newLora
+        query.minimumRating = newRating
+        selection = .empty
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func clearSearch() {
+        guard query.isActive else { return }
+        query.searchText = ""
+        query.model = nil
+        query.seed = nil
+        query.loraName = nil
+        query.minimumRating = nil
+        selection = .empty
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func requestSearchFocus() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.title == "Madobe" })
+            ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+            window.makeKeyAndOrderFront(nil)
+        }
+        searchFocusRequest += 1
+    }
+
+    func refreshModels() async {
+        guard let service else { return }
+        modelSuggestions = (try? await service.fetchModels()) ?? []
+    }
+
+    private func scheduleSearchReload() {
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await self?.reloadItems()
+        }
+    }
+
+    private func normalizedOptionalText(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
@@ -320,7 +415,8 @@ final class LibraryStore {
 
         reloadGeneration += 1
         let generation = reloadGeneration
-        let requestedFilter = filter
+        let requestedQuery = query
+        let requestedFilter = requestedQuery.filter
         let requestedSort = sortOrder
 
         isLoading = true
@@ -334,11 +430,11 @@ final class LibraryStore {
         let start = ContinuousClock.now
         do {
             let fetched = try await service.fetchItems(
-                filter: requestedFilter,
+                query: requestedQuery,
                 sort: requestedSort
             )
             guard generation == reloadGeneration,
-                  filter == requestedFilter,
+                  query == requestedQuery,
                   sortOrder == requestedSort else {
                 PerformanceLog.signposter.endInterval("library.query", interval)
                 return
@@ -454,6 +550,11 @@ final class LibraryStore {
     func tags(for imageID: Int64) async -> [TagRecord] {
         guard let service else { return [] }
         return (try? await service.fetchTags(forImageID: imageID)) ?? []
+    }
+
+    func imageMetadata(for imageID: Int64) async -> ImageMetadataRecord? {
+        guard let service else { return nil }
+        return try? await service.fetchMetadata(imageID: imageID)
     }
 
     // MARK: - Collections

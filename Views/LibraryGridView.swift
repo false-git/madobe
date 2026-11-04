@@ -329,7 +329,17 @@ struct LibraryGridView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if collectionID != nil {
+        if library.isSearchActive {
+            ContentUnavailableView {
+                Label("検索結果がありません", systemImage: "magnifyingglass")
+            } description: {
+                Text("検索語や絞り込み条件を変えてください。")
+            } actions: {
+                Button("条件をクリア") {
+                    library.clearSearch()
+                }
+            }
+        } else if collectionID != nil {
             ContentUnavailableView {
                 Label("コレクションは空です", systemImage: "rectangle.stack")
             } description: {

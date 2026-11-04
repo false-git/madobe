@@ -10,6 +10,7 @@ struct ViewerWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var image: NSImage?
+    @State private var metadata: ImageMetadataRecord?
     @State private var isLoading = false
     @State private var navigationStart: ContinuousClock.Instant?
     @State private var navigationInterval: OSSignpostIntervalState?
@@ -116,6 +117,16 @@ struct ViewerWindow: View {
             }
             .task(id: loadRequest(for: proxy.size)) {
                 await load(request: loadRequest(for: proxy.size))
+            }
+            .task(id: viewer.currentImageID) {
+                guard let imageID = viewer.currentImageID else {
+                    metadata = nil
+                    return
+                }
+                metadata = nil
+                let loaded = await library.imageMetadata(for: imageID)
+                guard !Task.isCancelled else { return }
+                metadata = loaded
             }
         }
         .frame(minWidth: 480, minHeight: 320)
@@ -385,6 +396,25 @@ struct ViewerWindow: View {
                 Text("\(item.width) × \(item.height)")
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.7))
+            }
+
+            if let metadata, metadata.state == .parsed {
+                if let seed = metadata.seed {
+                    Text("Seed \(seed)")
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                if let model = metadata.model {
+                    Text(model)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                if let steps = metadata.steps, let cfg = metadata.cfgScale {
+                    Text("Steps \(steps) · CFG \(cfg.formatted(.number.precision(.fractionLength(0...2))))")
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
         }
         .font(.callout)

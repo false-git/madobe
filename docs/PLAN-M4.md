@@ -1141,7 +1141,10 @@ log stream --style compact \
 2026-11-04：M4-2完了。v3マイグレーション（メタデータ列、`metadata_state` / `metadata_parser_version`、seed/model索引、`images_fts`、同期トリガー）、`DatabaseBackup` の未適用マイグレーション一般化（v2→v3でも `VACUUM INTO`）、走査時のPNGメタデータ抽出と保存、未処理画像のバックフィル（`MetadataBackfillEngine` / `MetadataBackfillCoordinator`、サイドバー進捗）、`MadobeBench --create-v2` / `--seed-metadata` / `--metadata` を追加。欠損ファイルを飛ばして後続を処理するカーソル付きバックフィルも追加。`xcodebuild test` で118件成功。21,622件の合成v2 DBをv3へ移行して38.9ms（バックアップ込み、Release）、合成メタデータ21,622件の投入を確認。実ファイルのバックフィル時間、実Forge PNGでの抽出は未確認。
 
 - [x] M4-2 DB v3・走査統合・バックフィル
-- [ ] M4-3 検索・絞り込み・メタデータ表示
+
+2026-11-04：M4-3完了。`LibraryQuery` と `FTSQueryBuilder`、検索付きの `fetchItems(query:sort:)` / `fetchCount(query:)`、モデル／Seed／LoRA／最低★の絞り込み、ツールバーの検索欄と条件ポップオーバー、⌘Fの検索フォーカス、インスペクタの生成メタデータ表示、ビューア下部のSeed・モデル・Steps・CFG表示、`MadobeBench --search` を追加。`xcodebuild test` で129件成功。21,622件の合成DB（Release）で、プロンプト検索79.3ms／54.0ms、モデル7.0ms、Seed 0.1ms、LoRA 25.6ms、★4以上21.8ms、複合5.7ms、モデル候補0.7ms。GUIの検索欄・条件ポップオーバー・インスペクタ表示・⌘Fは未確認。
+
+- [x] M4-3 検索・絞り込み・メタデータ表示
 - [ ] M4-4 ターゲットコレクションとCキー即追加
 - [ ] M4-5 FSEvents自動差分スキャン（ローカルフォルダ）
 - [ ] M4-6 受け入れ計測・仕上げ

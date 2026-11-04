@@ -5,6 +5,8 @@ struct InspectorView: View {
     @Environment(LibraryStore.self) private var library
 
     @State private var preview: NSImage?
+    @State private var metadata: ImageMetadataRecord?
+    @State private var isLoadingMetadata = false
 
     var body: some View {
         Group {
@@ -87,6 +89,11 @@ struct InspectorView: View {
                     }
                 }
 
+                MetadataInspectorSection(
+                    metadata: metadata,
+                    isLoading: isLoadingMetadata
+                )
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("タグ")
                         .font(.caption)
@@ -100,6 +107,14 @@ struct InspectorView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: item.imageID) {
+            metadata = nil
+            isLoadingMetadata = true
+            let loaded = await library.imageMetadata(for: item.imageID)
+            guard !Task.isCancelled else { return }
+            metadata = loaded
+            isLoadingMetadata = false
         }
         .task(id: previewID(for: item, sourceAvailable: sourceAvailable)) {
             preview = nil
