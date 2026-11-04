@@ -45,4 +45,9 @@ enum AppSettings {
     static let defaultGridCellWidth: Double = 160
     static let gridCellWidthStep: Double = 24
     static let gridCellWidthKey = "gridCellWidth"
+
+    /// ライブラリ全体の並び順。
+    static let librarySortOrderKey = "librarySortOrder"
+    /// コレクションごとの並び順（キーはコレクションIDの文字列）。
+    static let collectionSortOrdersKey = "collectionSortOrders"
 }

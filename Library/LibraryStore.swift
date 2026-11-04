@@ -11,7 +11,11 @@ final class LibraryStore {
     private(set) var openError: String?
 
     var filter: LibraryFilter = .all
-    var sortOrder: LibrarySortOrder = .fileName
+    var sortOrder: LibrarySortOrder
+    private let defaults: UserDefaults
+    private let sessionShuffle = SessionShuffle()
+    private var librarySortOrder: LibrarySortOrder
+    private var collectionSortOrders: [Int64: LibrarySortOrder]
     private(set) var items: [LibraryItem] = []
     private(set) var folders: [FolderRecord] = []
     private(set) var collections: [CollectionRecord] = []
@@ -52,12 +56,24 @@ final class LibraryStore {
                 cellWidth = clamped
                 return
             }
-            UserDefaults.standard.set(cellWidth, forKey: AppSettings.gridCellWidthKey)
+            defaults.set(cellWidth, forKey: AppSettings.gridCellWidthKey)
         }
     }
 
-    init(databaseURL: URL? = DatabaseLocation.databaseURL) {
-        let storedWidth = UserDefaults.standard.double(forKey: AppSettings.gridCellWidthKey)
+    init(
+        databaseURL: URL? = DatabaseLocation.databaseURL,
+        defaults: UserDefaults = .standard
+    ) {
+        self.defaults = defaults
+
+        let storedSort = defaults.string(forKey: AppSettings.librarySortOrderKey)
+        let loadedSort = storedSort.flatMap(LibrarySortOrder.init(rawValue:))
+        let resolvedSort = (loadedSort == .manual ? .fileName : loadedSort) ?? .fileName
+        librarySortOrder = resolvedSort
+        sortOrder = resolvedSort
+        collectionSortOrders = Self.loadCollectionSortOrders(defaults: defaults)
+
+        let storedWidth = defaults.double(forKey: AppSettings.gridCellWidthKey)
         cellWidth = storedWidth == 0
             ? AppSettings.defaultGridCellWidth
             : Self.clampCellWidth(storedWidth)
@@ -100,13 +116,88 @@ final class LibraryStore {
     // MARK: - Items and folders
 
     func selectFilter(_ newFilter: LibraryFilter) {
-        if case .collection = newFilter {
-            sortOrder = .manual
-        }
         guard filter != newFilter else { return }
         filter = newFilter
         selection = .empty
+
+        if case .collection(let id) = newFilter {
+            sortOrder = collectionSortOrders[id] ?? .manual
+        } else {
+            sortOrder = librarySortOrder
+        }
+
         Task { await reloadItems() }
+    }
+
+    var isSortEnabled: Bool {
+        switch filter {
+        case .recentlyAdded, .recentlyViewed:
+            return false
+        default:
+            return true
+        }
+    }
+
+    var availableSortOrders: [LibrarySortOrder] {
+        if case .collection = filter {
+            return [.manual, .fileName, .addedAt, .fileDate, .rating, .random]
+        }
+        return [.fileName, .addedAt, .fileDate, .rating, .random]
+    }
+
+    func setSortOrder(_ order: LibrarySortOrder) async {
+        var effective = order
+        if order == .manual, !isCollectionFilter {
+            effective = .fileName
+        }
+
+        if case .collection(let id) = filter {
+            collectionSortOrders[id] = effective
+            saveCollectionSortOrders()
+        } else {
+            librarySortOrder = effective
+            defaults.set(effective.rawValue, forKey: AppSettings.librarySortOrderKey)
+        }
+
+        guard sortOrder != effective else { return }
+        sortOrder = effective
+        await reloadItems()
+    }
+
+    private var isCollectionFilter: Bool {
+        if case .collection = filter {
+            return true
+        }
+        return false
+    }
+
+    private static func loadCollectionSortOrders(
+        defaults: UserDefaults
+    ) -> [Int64: LibrarySortOrder] {
+        guard let raw = defaults.dictionary(
+            forKey: AppSettings.collectionSortOrdersKey
+        ) as? [String: String] else {
+            return [:]
+        }
+
+        var result: [Int64: LibrarySortOrder] = [:]
+        for (key, value) in raw {
+            guard let id = Int64(key),
+                  let order = LibrarySortOrder(rawValue: value) else {
+                continue
+            }
+            result[id] = order
+        }
+        return result
+    }
+
+    private func saveCollectionSortOrders() {
+        let raw = Dictionary(
+            uniqueKeysWithValues: collectionSortOrders.map {
+                (String($0.key), $0.value.rawValue)
+            }
+        )
+        defaults.set(raw, forKey: AppSettings.collectionSortOrdersKey)
     }
 
     func selectCollection(_ collection: CollectionRecord) {
@@ -206,8 +297,11 @@ final class LibraryStore {
                 PerformanceLog.signposter.endInterval("library.query", interval)
                 return
             }
-            items = fetched
-            pruneSelection(using: fetched)
+            let ordered = Self.appliesShuffle(filter: requestedFilter, sort: requestedSort)
+                ? sessionShuffle.shuffled(fetched)
+                : fetched
+            items = ordered
+            pruneSelection(using: ordered)
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
         } catch {
@@ -372,9 +466,12 @@ final class LibraryStore {
 
         do {
             try await service.deleteCollection(id: id)
+            collectionSortOrders.removeValue(forKey: id)
+            saveCollectionSortOrders()
             if case .collection(let currentID) = filter, currentID == id {
                 filter = .all
                 selection = .empty
+                sortOrder = librarySortOrder
             }
             await refreshCollections()
             await reloadItems()
@@ -841,6 +938,19 @@ final class LibraryStore {
 
     func decreaseGridSize() {
         setCellWidth(cellWidth - AppSettings.gridCellWidthStep)
+    }
+
+    private static func appliesShuffle(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder
+    ) -> Bool {
+        guard sort == .random else { return false }
+        switch filter {
+        case .recentlyAdded, .recentlyViewed:
+            return false
+        default:
+            return true
+        }
     }
 
     private static func clampCellWidth(_ width: Double) -> Double {

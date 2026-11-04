@@ -56,6 +56,8 @@ struct ContentView: View {
                 }
             }
 
+            SortMenu()
+
             Slider(
                 value: Binding(
                     get: { library.cellWidth },
