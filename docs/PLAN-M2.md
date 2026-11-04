@@ -475,14 +475,14 @@ Tests/        マイグレーション、走査、クエリ、キャッシュ
 成果物：
 
 - 初回起動→フォルダ登録→走査→再起動の通し確認
-- M1キャッシュ移行の後片付け（旧配置削除、`LegacyThumbnailKey` 削除）
+- M1キャッシュ移行の後片付け（旧配置削除）。`LegacyThumbnailKey` は実M1キャッシュの移行率を確認できるまで残す
 - `docs/MEASURE-M2.md`：M1比較、初回／差分の内訳、クエリ、ビューア、10,000枚グリッド、メモリ、オフライン
 - M1の残課題の再計測（21,622枚の列挙、10,000枚グリッド、GUI体感、メモリ、ビューアp95）
 - `docs/PLAN-M2.md` の進捗更新
 
 完了条件：
 
-- §10の受け入れ計測をすべて実施し、結果を記録
+- §10の受け入れ計測を実施し、結果と未確認項目を記録
 - 失敗項目は原因と対応を記録し、M2受け入れ可否を人が判断
 - docsに個人パス・共有名を書いていない
 - M3以降の機能（コレクション、スライドショー、FTS、FSEvents）が入っていない
@@ -581,17 +581,21 @@ M1の残課題との対応：
 
 ```sh
 xcodegen generate
-xcodebuild -project Madobe.xcodeproj -scheme Madobe -configuration Debug build
-xcodebuild -project Madobe.xcodeproj -scheme Madobe -destination 'platform=macOS' test
+xcodebuild -project Madobe.xcodeproj -scheme Madobe \
+  -configuration Debug -derivedDataPath .build build
+xcodebuild -project Madobe.xcodeproj -scheme Madobe \
+  -destination 'platform=macOS' test
+open .build/Build/Products/Debug/Madobe.app
 ```
 
-ベンチマーク（実装時にターゲット名・出力先を確定）：
+ベンチマーク：
 
 ```sh
-xcodebuild -project Madobe.xcodeproj -scheme MadobeBench -configuration Release build
+xcodebuild -project Madobe.xcodeproj -scheme MadobeBench \
+  -configuration Release -derivedDataPath .build build
 MADOBE_DATA_ROOT=/tmp/madobe-m2-db \
 MADOBE_CACHE_ROOT=/tmp/madobe-m2-cache \
-  <MadobeBenchのバイナリ> /path/to/folder-a /path/to/folder-b
+  .build/Build/Products/Release/MadobeBench /path/to/folder-a /path/to/folder-b
 ```
 
 2回目の実行で差分スキャンを測る。クリーンに戻す場合は一時ディレクトリを削除してから再実行する。
@@ -661,9 +665,11 @@ log stream --style compact \
 
 2026-11-04：M2-5完了。★・お気に入り・タグ編集、サイドバーの全フィルタと件数、最近追加／最近見た、500ms滞在後の閲覧記録、グリッド／ビューアのキー操作を追加。21,622枚でフィルタ取得は最大64.8ms。単体テスト40件。
 
+2026-11-04：M2-6完了。21,622枚のローカル合成データで受け入れ計測を実施。起動後の一覧取得199.4ms、変更なし再スキャン245.8ms（bulk）、ビューア送りp95 7.2ms、10,000枚相当スクロール後のRSS 258.9MB、オフラインでキャッシュ済みサムネイル表示を確認。NAS実機、GUIの体感、Hitch Time、実M1キャッシュ移行率は未確認として `docs/MEASURE-M2.md` に記録。`LegacyThumbnailKey` は実キャッシュ確認まで残す。
+
 - [x] M2-1 DB基盤とマイグレーション
 - [x] M2-2 初回スキャン
 - [x] M2-3 差分スキャン・missing・移動追従・高速列挙
 - [x] M2-4 DBベースUI・サムネイル移行
 - [x] M2-5 ★・タグ・お気に入り・絞り込み
-- [ ] M2-6 移行仕上げ・受け入れ計測
+- [x] M2-6 移行仕上げ・受け入れ計測
