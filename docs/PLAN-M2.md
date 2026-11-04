@@ -418,6 +418,7 @@ Tests/        マイグレーション、走査、クエリ、キャッシュ
 - M1キャッシュの移行（4.2）と旧配置の後片付け
 - `ViewerWindow` を `LibraryItem` ベースへ変更。現在画像はIDで保持
 - `ThumbnailCell` はmissing／オフラインを区別して表示。元ファイルを読まないキャッシュヒット経路を保証
+- 全フォルダの走査後に `coalesceMoves(newFileIDs:)` を呼び、フォルダ間移動を統合する
 - `FolderScanner` の直読みをアプリから外す。`Tools/media-benchmark.swift` を置き換える
 
 完了条件：
@@ -654,9 +655,11 @@ log stream --style compact \
 
 2026-11-04：M2-2完了。列挙・ストリーミングSHA-256・ImageIOプロパティ・並列準備・バッチ登録・進捗ストリームと `MadobeBench` を追加。ローカル合成1,000枚の予備計測を `docs/MEASURE-M2.md` に記録。単体テスト22件。
 
+2026-11-04：M2-3完了。path+size+mtimeの高速パス、差分更新、missing、大量missingの安全弁、移動統合、`getattrlistbulk` による高速列挙を追加。21,622枚の変更なし再スキャンをローカルで245.8ms（bulk）／472.8ms（enumerator）に短縮。単体テスト33件。
+
 - [x] M2-1 DB基盤とマイグレーション
 - [x] M2-2 初回スキャン
-- [ ] M2-3 差分スキャン・missing・移動追従・高速列挙
+- [x] M2-3 差分スキャン・missing・移動追従・高速列挙
 - [ ] M2-4 DBベースUI・サムネイル移行
 - [ ] M2-5 ★・タグ・お気に入り・絞り込み
 - [ ] M2-6 移行仕上げ・受け入れ計測

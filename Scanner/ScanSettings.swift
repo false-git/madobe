@@ -20,6 +20,17 @@ enum ScanSettings {
         max(minimumBatchSize, concurrency * 4)
     }
 
+    static var walkerStrategy: WalkStrategy {
+        switch ProcessInfo.processInfo.environment["MADOBE_SCAN_WALKER"]?.lowercased() {
+        case "bulk":
+            return .bulk
+        case "enumerator":
+            return .enumerator
+        default:
+            return .automatic
+        }
+    }
+
     private static func isLocalVolume(_ folder: URL) -> Bool {
         var fileSystem = statfs()
         guard statfs(folder.path, &fileSystem) == 0 else {

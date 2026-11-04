@@ -6,11 +6,29 @@ enum ScanRules {
         "png", "jpg", "jpeg", "webp", "heic", "gif",
     ]
 
+    /// Finderのパッケージ判定を全再現はできないため、画像ライブラリで遭遇しうる拡張子だけ扱う。
+    static let packageExtensions: Set<String> = [
+        "app", "bundle", "framework", "plugin", "pkg",
+        "xcodeproj", "xcworkspace", "playground",
+    ]
+
     static func isSupported(_ url: URL) -> Bool {
-        supportedExtensions.contains(url.pathExtension.lowercased())
+        isSupportedFileName(url.lastPathComponent)
+    }
+
+    static func isSupportedFileName(_ name: String) -> Bool {
+        supportedExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
     static func isHidden(_ url: URL) -> Bool {
-        url.lastPathComponent.hasPrefix(".")
+        isHiddenName(url.lastPathComponent)
+    }
+
+    static func isHiddenName(_ name: String) -> Bool {
+        name.hasPrefix(".")
+    }
+
+    static func isPackageDirectory(_ name: String) -> Bool {
+        packageExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 }

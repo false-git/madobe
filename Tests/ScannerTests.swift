@@ -4,6 +4,51 @@ import Testing
 
 @Suite("Scanner")
 struct ScannerTests {
+    @Test("bulk walker matches the enumerator fallback")
+    func bulkWalkerMatchesEnumerator() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-bulk-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        try TestImageFactory.writePNG(at: directory.appending(path: "a.png"), red: 0.1)
+        try TestImageFactory.writePNG(at: directory.appending(path: "b.png"), red: 0.2)
+        try TestImageFactory.writePNG(at: directory.appending(path: ".hidden.png"), red: 0.3)
+        try Data("notes".utf8).write(to: directory.appending(path: "notes.txt"))
+
+        let nested = directory.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try TestImageFactory.writePNG(at: nested.appending(path: "c.png"), red: 0.4)
+
+        guard BulkDirectoryWalker.isSupported(at: directory) else {
+            return
+        }
+
+        let bulk = try await collectFiles(from: BulkDirectoryWalker().walk(folder: directory))
+        let fallback = try await collectFiles(from: EnumeratorWalker().walk(folder: directory))
+
+        #expect(bulk.paths == fallback.paths)
+        #expect(bulk.summary.filesSeen == 3)
+        #expect(bulk.summary.completed == true)
+        #expect(bulk.summary.errorCount == 0)
+    }
+
+    private func collectFiles(
+        from stream: AsyncThrowingStream<FolderWalkEvent, Error>
+    ) async throws -> (paths: Set<String>, summary: FolderWalkSummary) {
+        var paths = Set<String>()
+        var summary: FolderWalkSummary?
+        for try await event in stream {
+            switch event {
+            case .file(let file):
+                paths.insert(file.path)
+            case .completed(let completed):
+                summary = completed
+            }
+        }
+        return (paths, try #require(summary))
+    }
+
     @Test("hashes known content and reports its stat")
     func hashesKnownContent() throws {
         let directory = FileManager.default.temporaryDirectory
@@ -104,7 +149,7 @@ struct ScannerTests {
         #expect(summary.insertedImages == 3)
         #expect(summary.insertedFiles == 4)
         #expect(summary.duplicateContents == 1)
-        #expect(summary.skippedExistingPaths == 0)
+        #expect(summary.unchangedFiles == 0)
         #expect(summary.errorCount == 1)
         #expect(summary.cancelled == false)
 
@@ -131,9 +176,10 @@ struct ScannerTests {
 
         let second = try await scan(folder: folder, database: temporary.database)
         #expect(second.filesSeen == 2)
+        #expect(second.filesHashed == 0)
+        #expect(second.unchangedFiles == 2)
         #expect(second.insertedImages == 0)
         #expect(second.insertedFiles == 0)
-        #expect(second.skippedExistingPaths == 2)
 
         let imageCount = try await temporary.database.pool.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM images") ?? 0

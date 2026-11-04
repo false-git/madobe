@@ -104,3 +104,77 @@ func makeFolder(_ temporary: TemporaryLibrary, name: String) throws -> URL {
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
+
+func scanFolder(
+    _ folder: FolderRecord,
+    database: LibraryDatabase,
+    allowsMassMissing: Bool = false,
+    walker: FolderWalker = FolderWalker(strategy: .enumerator)
+) async throws -> ScanSummary {
+    var summary: ScanSummary?
+    let coordinator = ScanCoordinator(
+        database: database,
+        walker: walker,
+        allowsMassMissing: allowsMassMissing
+    )
+    for try await event in coordinator.scan(folder: folder) {
+        if case .completed(let completed) = event {
+            summary = completed
+        }
+    }
+    guard let summary else { throw TestSupportError.missingRowID }
+    return summary
+}
+
+func setRating(_ database: LibraryDatabase, imageID: Int64, rating: Int) async throws {
+    try await database.pool.write { db in
+        try db.execute(
+            sql: "UPDATE images SET rating = ? WHERE id = ?",
+            arguments: [rating, imageID]
+        )
+    }
+}
+
+func setFavorite(_ database: LibraryDatabase, imageID: Int64, isFavorite: Bool) async throws {
+    try await database.pool.write { db in
+        try db.execute(
+            sql: "UPDATE images SET is_favorite = ? WHERE id = ?",
+            arguments: [isFavorite, imageID]
+        )
+    }
+}
+
+func fetchRating(_ database: LibraryDatabase, imageID: Int64) async throws -> Int? {
+    try await database.pool.read { db in
+        try Int.fetchOne(db, sql: "SELECT rating FROM images WHERE id = ?", arguments: [imageID])
+    }
+}
+
+func fetchFavorite(_ database: LibraryDatabase, imageID: Int64) async throws -> Bool? {
+    let value = try await database.pool.read { db in
+        try Int.fetchOne(db, sql: "SELECT is_favorite FROM images WHERE id = ?", arguments: [imageID])
+    }
+    return value.map { $0 != 0 }
+}
+
+func fetchTagNames(_ database: LibraryDatabase, imageID: Int64) async throws -> [String] {
+    try await database.pool.read { db in
+        try String.fetchAll(
+            db,
+            sql: """
+                SELECT t.name
+                FROM tags t
+                JOIN image_tags it ON it.tag_id = t.id
+                WHERE it.image_id = ?
+                ORDER BY t.name
+                """,
+            arguments: [imageID]
+        )
+    }
+}
+
+func countRows(_ database: LibraryDatabase, table: String) async throws -> Int {
+    try await database.pool.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") ?? 0
+    }
+}

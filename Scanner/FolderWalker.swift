@@ -1,5 +1,11 @@
 import Foundation
 
+enum WalkStrategy: Sendable {
+    case automatic
+    case bulk
+    case enumerator
+}
+
 struct ScannedFile: Sendable, Equatable {
     let url: URL
     let path: String
@@ -42,9 +48,32 @@ enum FolderWalkerError: Error, LocalizedError, Sendable {
     }
 }
 
-/// フォルダを再帰列挙し、対象画像をストリームで返す。
-/// M2-2では `FileManager.enumerator`。M2-3で `getattrlistbulk` 版に置き換える。
+/// フォルダを再帰列挙する。通常は `getattrlistbulk`、使えない環境では
+/// `FileManager.enumerator` にフォールバックする。
 struct FolderWalker: Sendable {
+    let strategy: WalkStrategy
+
+    init(strategy: WalkStrategy = .automatic) {
+        self.strategy = strategy
+    }
+
+    func walk(folder: URL) -> AsyncThrowingStream<FolderWalkEvent, Error> {
+        switch strategy {
+        case .bulk:
+            return BulkDirectoryWalker().walk(folder: folder)
+        case .enumerator:
+            return EnumeratorWalker().walk(folder: folder)
+        case .automatic:
+            if BulkDirectoryWalker.isSupported(at: folder) {
+                return BulkDirectoryWalker().walk(folder: folder)
+            }
+            return EnumeratorWalker().walk(folder: folder)
+        }
+    }
+}
+
+/// フォールバック用の `FileManager.enumerator` 実装。
+struct EnumeratorWalker: Sendable {
     func walk(folder: URL) -> AsyncThrowingStream<FolderWalkEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task.detached(priority: .utility) {
@@ -93,8 +122,15 @@ struct FolderWalker: Sendable {
                         continue
                     }
 
+                    if values.isSymbolicLink == true {
+                        if values.isDirectory == true {
+                            enumerator.skipDescendants()
+                        }
+                        continue
+                    }
+
                     if values.isDirectory == true {
-                        if values.isSymbolicLink == true {
+                        if ScanRules.isPackageDirectory(url.lastPathComponent) {
                             enumerator.skipDescendants()
                         }
                         continue
