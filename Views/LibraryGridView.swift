@@ -9,6 +9,15 @@ struct LibraryGridView: View {
 
     private let spacing: CGFloat = 6
 
+    @State private var columnCount = 1
+    @State private var scrollNonce = 0
+    @State private var scrollRequest: ScrollRequest?
+
+    private struct ScrollRequest: Equatable {
+        let imageID: Int64
+        let nonce: Int
+    }
+
     private var cellWidth: CGFloat {
         CGFloat(library.cellWidth)
     }
@@ -31,31 +40,51 @@ struct LibraryGridView: View {
     }
 
     private var grid: some View {
-        ScrollView {
-            LazyVGrid(
-                columns: [
-                    GridItem(.adaptive(minimum: cellWidth, maximum: cellWidth), spacing: spacing),
-                ],
-                alignment: .center,
-                spacing: spacing
-            ) {
-                ForEach(library.items) { item in
-                    ThumbnailCell(
-                        item: item,
-                        cellWidth: cellWidth,
-                        longEdge: longEdge,
-                        isSourceAvailable: library.isSourceAvailable(item),
-                        isSelected: item.id == library.selectedImageID,
-                        onSelect: {
-                            library.select(item)
-                        },
-                        onOpen: {
-                            onOpen(item)
+        GeometryReader { proxy in
+            let availableWidth = max(1, proxy.size.width - 16)
+            let count = max(1, Int((availableWidth + spacing) / (cellWidth + spacing)))
+            let columns = Array(
+                repeating: GridItem(.fixed(cellWidth), spacing: spacing),
+                count: count
+            )
+
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    LazyVGrid(
+                        columns: columns,
+                        alignment: .center,
+                        spacing: spacing
+                    ) {
+                        ForEach(library.items) { item in
+                            ThumbnailCell(
+                                item: item,
+                                cellWidth: cellWidth,
+                                longEdge: longEdge,
+                                isSourceAvailable: library.isSourceAvailable(item),
+                                isSelected: item.id == library.selectedImageID,
+                                onSelect: {
+                                    library.select(item)
+                                },
+                                onOpen: {
+                                    onOpen(item)
+                                }
+                            )
+                            .id(item.id)
                         }
-                    )
+                    }
+                    .padding(8)
+                }
+                .onAppear {
+                    columnCount = count
+                }
+                .onChange(of: count) { _, newValue in
+                    columnCount = newValue
+                }
+                .onChange(of: scrollRequest) { _, request in
+                    guard let request else { return }
+                    scrollProxy.scrollTo(request.imageID, anchor: .center)
                 }
             }
-            .padding(8)
         }
     }
 
@@ -79,6 +108,23 @@ struct LibraryGridView: View {
             return true
         }
 
+        switch event.keyCode {
+        case 123: // ←
+            moveSelection(.left)
+            return true
+        case 124: // →
+            moveSelection(.right)
+            return true
+        case 125: // ↓
+            moveSelection(.down)
+            return true
+        case 126: // ↑
+            moveSelection(.up)
+            return true
+        default:
+            break
+        }
+
         guard let characters = event.charactersIgnoringModifiers?.lowercased() else {
             return false
         }
@@ -99,6 +145,25 @@ struct LibraryGridView: View {
         default:
             return false
         }
+    }
+
+    private func moveSelection(_ direction: GridNavigation.Direction) {
+        let current = library.items.firstIndex(where: { $0.id == library.selectedImageID })
+
+        guard let target = GridNavigation.targetIndex(
+            current: current,
+            itemCount: library.items.count,
+            columnCount: columnCount,
+            direction: direction
+        ) else {
+            return
+        }
+        guard target != current else { return }
+
+        let item = library.items[target]
+        library.select(item)
+        scrollNonce += 1
+        scrollRequest = ScrollRequest(imageID: item.id, nonce: scrollNonce)
     }
 
     @ViewBuilder
