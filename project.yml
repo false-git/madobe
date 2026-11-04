@@ -84,6 +84,8 @@ targets:
       - path: Database
         excludes: [".gitkeep"]
       - path: Scanner
+      - path: Metadata
+        excludes: [".gitkeep"]
       - path: Library/LibraryFilter.swift
       - path: Library/LibraryItem.swift
       - path: Tools/library-benchmark.swift

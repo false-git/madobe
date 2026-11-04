@@ -385,6 +385,7 @@ final class LibraryDatabase: Sendable {
             if knownImageID != currentImageID {
                 summary.relinkedFiles += 1
             }
+            _ = try updateMetadataIfPending(db, imageID: imageID, file: file)
         } else {
             imageID = try insertImage(db, file: file, addedAt: addedAt)
             summary.insertedImages += 1
@@ -424,6 +425,7 @@ final class LibraryDatabase: Sendable {
         if let knownImageID {
             imageID = knownImageID
             summary.duplicateContents += 1
+            _ = try updateMetadataIfPending(db, imageID: imageID, file: file)
         } else {
             imageID = try insertImage(db, file: file, addedAt: addedAt)
             summary.insertedImages += 1
@@ -451,18 +453,80 @@ final class LibraryDatabase: Sendable {
         file: ScanFileInsert,
         addedAt: String
     ) throws -> Int64 {
+        let metadata = file.metadata
+        let lorasJSON = file.metadataState == .parsed
+            ? LoraCoding.encode(metadata?.loras ?? [])
+            : nil
         let arguments: StatementArguments = [
             file.sha256, file.width, file.height, file.format, addedAt,
+            metadata?.prompt,
+            metadata?.negativePrompt,
+            metadata?.seed,
+            metadata?.model,
+            metadata?.sampler,
+            metadata?.steps,
+            metadata?.cfgScale,
+            lorasJSON,
+            metadata?.rawParameters,
+            file.metadataState.rawValue,
+            MetadataParserVersion.current,
         ]
         try db.execute(
             sql: """
                 INSERT INTO images
-                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
-                VALUES (?, ?, ?, ?, 0, 0, ?, 0)
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count,
+                   prompt, negative_prompt, seed, model, sampler, steps, cfg_scale,
+                   loras, raw_parameters, metadata_state, metadata_parser_version)
+                VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: arguments
         )
         return db.lastInsertedRowID
+    }
+
+    /// 既存画像が未処理のときだけ、走査で得たメタデータを補う。
+    private static func updateMetadataIfPending(
+        _ db: Database,
+        imageID: Int64,
+        file: ScanFileInsert
+    ) throws -> Bool {
+        guard file.metadataState != .pending else { return false }
+        guard let state = try Int.fetchOne(
+            db,
+            sql: "SELECT metadata_state FROM images WHERE id = ?",
+            arguments: [imageID]
+        ), state == MetadataState.pending.rawValue else {
+            return false
+        }
+
+        let metadata = file.metadata
+        let lorasJSON = file.metadataState == .parsed
+            ? LoraCoding.encode(metadata?.loras ?? [])
+            : nil
+        try db.execute(
+            sql: """
+                UPDATE images
+                SET prompt = ?, negative_prompt = ?, seed = ?, model = ?,
+                    sampler = ?, steps = ?, cfg_scale = ?, loras = ?,
+                    raw_parameters = ?, metadata_state = ?, metadata_parser_version = ?
+                WHERE id = ?
+                """,
+            arguments: [
+                metadata?.prompt,
+                metadata?.negativePrompt,
+                metadata?.seed,
+                metadata?.model,
+                metadata?.sampler,
+                metadata?.steps,
+                metadata?.cfgScale,
+                lorasJSON,
+                metadata?.rawParameters,
+                file.metadataState.rawValue,
+                MetadataParserVersion.current,
+                imageID,
+            ]
+        )
+        return true
     }
 
     // MARK: - Library items

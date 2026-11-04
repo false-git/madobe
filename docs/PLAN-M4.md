@@ -1137,7 +1137,10 @@ log stream --style compact \
 2026-11-04：M4-1完了。`PNGTextChunkReader`（tEXt / iTXt / zTXt、zlib展開、16MB上限）、`A1111ParametersParser`（プロンプト・Negative・Seed・モデル・サンプラー・Steps・CFG・LoRA、引用符内カンマ、複数行、CRLF、壊れた入力のraw保持）、`ParsedMetadata` / `LoraEntry` / `MetadataParserVersion` を追加。テスト用PNGチャンク挿入ヘルパーと単体テストを追加し、`xcodebuild test` で110件成功。4KB相当のパーサ処理をReleaseビルドで2,000回計測し、p50 0.055ms／p95 0.104ms／最大0.136ms（目標p95 2ms以内）。PNGチャンク読み取りの定量計測はM4-6で行う。
 
 - [x] M4-1 メタデータパーサとPNGチャンク
-- [ ] M4-2 DB v3・走査統合・バックフィル
+
+2026-11-04：M4-2完了。v3マイグレーション（メタデータ列、`metadata_state` / `metadata_parser_version`、seed/model索引、`images_fts`、同期トリガー）、`DatabaseBackup` の未適用マイグレーション一般化（v2→v3でも `VACUUM INTO`）、走査時のPNGメタデータ抽出と保存、未処理画像のバックフィル（`MetadataBackfillEngine` / `MetadataBackfillCoordinator`、サイドバー進捗）、`MadobeBench --create-v2` / `--seed-metadata` / `--metadata` を追加。欠損ファイルを飛ばして後続を処理するカーソル付きバックフィルも追加。`xcodebuild test` で118件成功。21,622件の合成v2 DBをv3へ移行して38.9ms（バックアップ込み、Release）、合成メタデータ21,622件の投入を確認。実ファイルのバックフィル時間、実Forge PNGでの抽出は未確認。
+
+- [x] M4-2 DB v3・走査統合・バックフィル
 - [ ] M4-3 検索・絞り込み・メタデータ表示
 - [ ] M4-4 ターゲットコレクションとCキー即追加
 - [ ] M4-5 FSEvents自動差分スキャン（ローカルフォルダ）

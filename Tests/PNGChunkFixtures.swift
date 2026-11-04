@@ -6,6 +6,7 @@ enum PNGChunkFixtures {
         case tEXt(keyword: String, text: String)
         case iTXt(keyword: String, text: String, compressed: Bool)
         case zTXt(keyword: String, text: String)
+        case raw(type: String, payload: Data)
     }
 
     enum FixtureError: Error {
@@ -76,6 +77,9 @@ enum PNGChunkFixtures {
             payload.append(0) // translated keyword terminator
             payload.append(body)
             return makeChunk(type: "iTXt", payload: payload)
+
+        case .raw(let type, let payload):
+            return makeChunk(type: type, payload: payload)
         }
     }
 

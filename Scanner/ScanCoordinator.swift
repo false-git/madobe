@@ -282,6 +282,8 @@ struct ScanCoordinator: Sendable {
         let width: Int
         let height: Int
         let format: String
+        let metadata: ParsedMetadata?
+        let metadataState: MetadataState
         let stat: FileStat
 
         func insert(folderID: Int64) -> ScanFileInsert {
@@ -296,7 +298,9 @@ struct ScanCoordinator: Sendable {
                 sha256: sha256,
                 width: width,
                 height: height,
-                format: format
+                format: format,
+                metadata: metadata,
+                metadataState: metadataState
             )
         }
     }
@@ -353,6 +357,25 @@ struct ScanCoordinator: Sendable {
         return outcome
     }
 
+    private static func readMetadata(
+        at url: URL,
+        format: String
+    ) -> (metadata: ParsedMetadata?, state: MetadataState) {
+        guard format == "png" else {
+            return (nil, .none)
+        }
+
+        do {
+            guard let text = try PNGTextChunkReader.parametersText(at: url),
+                  !text.isEmpty else {
+                return (nil, .none)
+            }
+            return (A1111ParametersParser.parse(text), .parsed)
+        } catch {
+            return (nil, .failed)
+        }
+    }
+
     private static func prepareOne(_ file: ScannedFile) -> PrepareOutcome {
         let start = ContinuousClock.now
 
@@ -371,12 +394,15 @@ struct ScanCoordinator: Sendable {
                     continue
                 }
 
+                let metadata = readMetadata(at: file.url, format: properties.format)
                 let prepared = PreparedScanFile(
                     file: file,
                     sha256: hash.sha256,
                     width: properties.width,
                     height: properties.height,
                     format: properties.format,
+                    metadata: metadata.metadata,
+                    metadataState: metadata.state,
                     stat: after
                 )
                 return .success(prepared, start.duration(to: .now))

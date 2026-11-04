@@ -70,7 +70,10 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            scanStatus
+            VStack(spacing: 0) {
+                backfillStatus
+                scanStatus
+            }
         }
         .confirmationDialog(
             "フォルダを登録解除しますか？",
@@ -236,6 +239,31 @@ struct SidebarView: View {
             Button("削除", role: .destructive) {
                 collectionToDelete = collection
             }
+        }
+    }
+
+    @ViewBuilder
+    private var backfillStatus: some View {
+        if let backfill = library.metadataBackfill, backfill.isRunning {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(backfill.total > 0
+                        ? "メタデータ解析中: \(backfill.processed) / \(backfill.total)"
+                        : "メタデータを確認中…")
+                        .font(.caption)
+                        .monospacedDigit()
+                    Spacer()
+                }
+
+                if backfill.total > 0 {
+                    ProgressView(value: backfill.progress)
+                        .controlSize(.mini)
+                }
+            }
+            .padding(10)
+            .background(.bar)
         }
     }
 

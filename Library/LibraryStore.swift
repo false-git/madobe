@@ -41,6 +41,7 @@ final class LibraryStore {
     private(set) var scanProgress: ScanProgress?
     private(set) var lastScanSummary: ScanSummary?
     private(set) var isScanning = false
+    private(set) var metadataBackfill: MetadataBackfillCoordinator?
 
     private var scanTask: Task<Void, Never>?
     private var queuedFolders: [FolderRecord] = []
@@ -85,6 +86,7 @@ final class LibraryStore {
             let database = try LibraryDatabase(url: databaseURL)
             self.database = database
             self.service = LibraryService(database: database)
+            self.metadataBackfill = MetadataBackfillCoordinator(database: database)
             if PerformanceLog.isEnabled {
                 let milliseconds = PerformanceLog.milliseconds(start.duration(to: .now))
                 PerformanceLog.logger.info("library.open \(milliseconds, privacy: .public)ms")
@@ -111,6 +113,7 @@ final class LibraryStore {
         await refreshReachability()
         await reloadItems()
         await refreshCounts()
+        startMetadataBackfill()
     }
 
     // MARK: - Items and folders
@@ -729,10 +732,21 @@ final class LibraryStore {
         }
     }
 
+    private var reachableFolderIDs: Set<Int64> {
+        Set(folders.compactMap(\.id)).subtracting(unreachableFolderIDs)
+    }
+
+    private func startMetadataBackfill() {
+        guard let metadataBackfill else { return }
+        metadataBackfill.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill.start()
+    }
+
     func refreshReachability() async {
         let folders = self.folders
         guard !folders.isEmpty else {
             unreachableFolderIDs = []
+            metadataBackfill?.updateReachableFolders([])
             return
         }
 
@@ -753,6 +767,7 @@ final class LibraryStore {
         }.value
 
         unreachableFolderIDs = unreachable
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
     }
 
     // MARK: - Folder registration
@@ -828,6 +843,7 @@ final class LibraryStore {
             }
             unreachableFolderIDs.remove(id)
             await refreshFolders()
+            metadataBackfill?.updateReachableFolders(reachableFolderIDs)
             await reloadItems()
             await refreshCounts()
         } catch {
@@ -871,6 +887,7 @@ final class LibraryStore {
         scanProgress = nil
         lastScanSummary = nil
         errorMessage = nil
+        metadataBackfill?.pause()
 
         scanTask = Task { [weak self] in
             await self?.performScan(targets: targets, database: database)
@@ -945,6 +962,10 @@ final class LibraryStore {
         isScanning = false
         scanProgress = nil
         scanTask = nil
+
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill?.resume()
+        metadataBackfill?.start()
 
         if folderErrors.isEmpty, unreachableFolderIDs.isEmpty, !wasCancelled {
             await ThumbnailDiskCache.shared.removeLegacyCacheIfNeeded()

@@ -20,7 +20,7 @@ struct DatabaseMigrationTests {
         }
         #expect(Set(tables).isSuperset(of: [
             "folders", "images", "image_files", "tags", "image_tags",
-            "collections", "collection_items", "grdb_migrations",
+            "collections", "collection_items", "grdb_migrations", "images_fts",
         ]))
 
         let indexes = try await temporary.database.pool.read { db in
@@ -44,6 +44,9 @@ struct DatabaseMigrationTests {
             "idx_collection_items_position",
             "idx_collection_items_image",
             "idx_collections_name",
+            "idx_images_seed",
+            "idx_images_model",
+            "idx_images_metadata_state",
         ]))
 
         let nameSortKey = try await temporary.database.pool.read { db in
@@ -51,10 +54,25 @@ struct DatabaseMigrationTests {
         }
         #expect(nameSortKey.contains("name_sort_key"))
 
+        let imageColumns = try await temporary.database.pool.read { db in
+            try db.columns(in: "images").map(\.name)
+        }
+        #expect(imageColumns.contains("prompt"))
+        #expect(imageColumns.contains("negative_prompt"))
+        #expect(imageColumns.contains("seed"))
+        #expect(imageColumns.contains("model"))
+        #expect(imageColumns.contains("sampler"))
+        #expect(imageColumns.contains("steps"))
+        #expect(imageColumns.contains("cfg_scale"))
+        #expect(imageColumns.contains("loras"))
+        #expect(imageColumns.contains("raw_parameters"))
+        #expect(imageColumns.contains("metadata_state"))
+        #expect(imageColumns.contains("metadata_parser_version"))
+
         let applied = try await temporary.database.pool.read { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
         }
-        #expect(applied == ["v1", "v2"])
+        #expect(applied == ["v1", "v2", "v3"])
     }
 
     @Test("WAL and foreign keys are enabled")

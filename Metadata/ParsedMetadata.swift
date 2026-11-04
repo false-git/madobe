@@ -48,6 +48,38 @@ struct LoraEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// `images.metadata_state` と対応する。
+enum MetadataState: Int, CaseIterable, Hashable, Sendable {
+    case pending = 0
+    case parsed = 1
+    case none = 2
+    case failed = 3
+
+    var isProcessed: Bool { self != .pending }
+}
+
+enum LoraCoding {
+    static func encode(_ entries: [LoraEntry]) -> String {
+        guard !entries.isEmpty else { return "[]" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(entries),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
+    }
+
+    static func decode(_ text: String?) -> [LoraEntry] {
+        guard let text,
+              let data = text.data(using: .utf8),
+              let entries = try? JSONDecoder().decode([LoraEntry].self, from: data) else {
+            return []
+        }
+        return entries
+    }
+}
+
 /// メタデータ抽出の互換性管理用。パーサの挙動を変えたら上げる。
 enum MetadataParserVersion {
     static let current = 1
