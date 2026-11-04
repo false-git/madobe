@@ -52,6 +52,13 @@ struct ScanCoordinator: Sendable {
     }
 
     func scan(folder: FolderRecord) -> AsyncThrowingStream<ScanCoordinatorEvent, Error> {
+        scan(folder: folder, scope: .folder(folder.path))
+    }
+
+    func scan(
+        folder: FolderRecord,
+        scope: ScanScope
+    ) -> AsyncThrowingStream<ScanCoordinatorEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task(priority: .utility) {
                 guard let folderID = folder.id else {
@@ -63,17 +70,32 @@ struct ScanCoordinator: Sendable {
                 let totalStart = clock.now
                 var summary = ScanSummary()
                 var progress = ScanProgress(phase: .enumerating)
-                let folderURL = URL(fileURLWithPath: folder.path, isDirectory: true)
-                let concurrency = concurrencyOverride ?? ScanSettings.hashConcurrency(for: folderURL)
-                let batchSize = ScanSettings.batchSize(for: concurrency)
-
+                let folderURL: URL
                 let existingFiles: [ExistingFileRecord]
                 do {
-                    existingFiles = try await database.fetchFiles(folderID: folderID)
+                    switch scope {
+                    case .folder(let path):
+                        folderURL = URL(fileURLWithPath: path, isDirectory: true)
+                        existingFiles = try await database.fetchFiles(folderID: folderID)
+                    case .directory(let path):
+                        folderURL = URL(fileURLWithPath: path, isDirectory: true)
+                        existingFiles = try await database.fetchFiles(
+                            folderID: folderID,
+                            underPath: path
+                        )
+                    case .files(let paths):
+                        folderURL = URL(fileURLWithPath: folder.path, isDirectory: true)
+                        existingFiles = try await database.fetchFiles(
+                            folderID: folderID,
+                            paths: paths
+                        )
+                    }
                 } catch {
                     continuation.finish(throwing: error)
                     return
                 }
+                let concurrency = concurrencyOverride ?? ScanSettings.hashConcurrency(for: folderURL)
+                let batchSize = ScanSettings.batchSize(for: concurrency)
                 let existingByPath = Dictionary(
                     uniqueKeysWithValues: existingFiles.map { ($0.path, $0) }
                 )
@@ -147,48 +169,68 @@ struct ScanCoordinator: Sendable {
                     continuation.yield(.progress(progress))
                 }
 
-                do {
-                    for try await event in walkProvider(folderURL) {
-                        try Task.checkCancellation()
+                func process(file: ScannedFile) async throws {
+                    summary.filesSeen += 1
+                    seenPaths.insert(file.path)
+                    progress.currentPath = file.path
 
-                        switch event {
-                        case .file(let file):
-                            summary.filesSeen += 1
-                            seenPaths.insert(file.path)
-                            progress.currentPath = file.path
-
-                            if let existing = existingByPath[file.path],
-                               existing.size == file.size,
-                               abs(existing.mtime - file.mtime) < Self.mtimeTolerance {
-                                if existing.isMissing {
-                                    unchangedActions.append(.unchanged(
-                                        fileID: existing.fileID,
-                                        folderID: folderID
-                                    ))
-                                } else {
-                                    summary.unchangedFiles += 1
-                                }
-                            } else {
-                                pendingFiles.append(file)
-                            }
-
-                            updateProgress()
-                            if unchangedActions.count + pendingFiles.count >= batchSize {
-                                try await flush()
-                            } else {
-                                continuation.yield(.progress(progress))
-                            }
-
-                        case .completed(let value):
-                            walkSummary = value
-                            summary.enumerateDuration = value.duration
-                            summary.errorCount += value.errorCount
-                            summary.cancelled = !value.completed
-                            progress.errorCount = summary.errorCount
+                    if let existing = existingByPath[file.path],
+                       existing.size == file.size,
+                       abs(existing.mtime - file.mtime) < Self.mtimeTolerance {
+                        if existing.isMissing {
+                            unchangedActions.append(.unchanged(
+                                fileID: existing.fileID,
+                                folderID: folderID
+                            ))
+                        } else {
+                            summary.unchangedFiles += 1
                         }
+                    } else {
+                        pendingFiles.append(file)
                     }
 
-                    try await flush()
+                    updateProgress()
+                    if unchangedActions.count + pendingFiles.count >= batchSize {
+                        try await flush()
+                    } else {
+                        continuation.yield(.progress(progress))
+                    }
+                }
+
+                do {
+                    if case .files(let paths) = scope {
+                        let fileStart = clock.now
+                        let files = Self.scannedFiles(from: paths)
+                        for file in files {
+                            try Task.checkCancellation()
+                            try await process(file: file)
+                        }
+                        summary.enumerateDuration = fileStart.duration(to: clock.now)
+                        walkSummary = FolderWalkSummary(
+                            filesSeen: files.count,
+                            errorCount: 0,
+                            completed: true,
+                            duration: summary.enumerateDuration
+                        )
+                        try await flush()
+                    } else {
+                        for try await event in walkProvider(folderURL) {
+                            try Task.checkCancellation()
+
+                            switch event {
+                            case .file(let file):
+                                try await process(file: file)
+
+                            case .completed(let value):
+                                walkSummary = value
+                                summary.enumerateDuration = value.duration
+                                summary.errorCount += value.errorCount
+                                summary.cancelled = !value.completed
+                                progress.errorCount = summary.errorCount
+                            }
+                        }
+                        try await flush()
+                    }
                 } catch is CancellationError {
                     summary.cancelled = true
                 } catch {
@@ -199,9 +241,18 @@ struct ScanCoordinator: Sendable {
                 do {
                     let enumerationCompleted = walkSummary?.completed == true
                     let enumerationClean = (walkSummary?.errorCount ?? 1) == 0
-                    let canMarkMissing = enumerationCompleted && enumerationClean && !summary.cancelled
+                    let supportsMissing: Bool
+                    if case .files = scope {
+                        supportsMissing = false
+                    } else {
+                        supportsMissing = true
+                    }
+                    let canMarkMissing = supportsMissing
+                        && enumerationCompleted
+                        && enumerationClean
+                        && !summary.cancelled
 
-                    if canMarkMissing {
+                    if supportsMissing, canMarkMissing {
                         progress.phase = .missing
                         updateProgress()
                         continuation.yield(.progress(progress))
@@ -221,7 +272,7 @@ struct ScanCoordinator: Sendable {
                             )
                         }
                         progress.missingFiles = summary.missingFiles
-                    } else {
+                    } else if supportsMissing {
                         summary.missingSkippedForIncompleteScan = true
                     }
 
@@ -236,7 +287,7 @@ struct ScanCoordinator: Sendable {
                         progress.movedFiles = summary.movedFiles
                     }
 
-                    if !summary.cancelled {
+                    if !summary.cancelled, scope.isFullFolder {
                         if canMarkMissing {
                             let errorMessage = summary.missingSkippedForSafety
                                 ? "大量のファイルが見つかりません。NASの接続を確認してください。"
@@ -274,6 +325,25 @@ struct ScanCoordinator: Sendable {
         }
     }
 
+    private static func scannedFiles(from paths: [String]) -> [ScannedFile] {
+        var result: [ScannedFile] = []
+        for path in paths {
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard ScanRules.isSupported(url), !ScanRules.isHidden(url) else { continue }
+            guard let stat = try? FileStat.read(at: url) else { continue }
+            let normalized = PathNormalizer.filePath(url)
+            result.append(ScannedFile(
+                url: url,
+                path: normalized,
+                fileName: url.lastPathComponent,
+                size: stat.size,
+                mtime: stat.mtime,
+                sortKey: SortKey.make(from: normalized)
+            ))
+        }
+        return result
+    }
+
     // MARK: - Preparation
 
     private struct PreparedScanFile: Sendable {
@@ -282,6 +352,8 @@ struct ScanCoordinator: Sendable {
         let width: Int
         let height: Int
         let format: String
+        let metadata: ParsedMetadata?
+        let metadataState: MetadataState
         let stat: FileStat
 
         func insert(folderID: Int64) -> ScanFileInsert {
@@ -296,7 +368,9 @@ struct ScanCoordinator: Sendable {
                 sha256: sha256,
                 width: width,
                 height: height,
-                format: format
+                format: format,
+                metadata: metadata,
+                metadataState: metadataState
             )
         }
     }
@@ -353,6 +427,25 @@ struct ScanCoordinator: Sendable {
         return outcome
     }
 
+    private static func readMetadata(
+        at url: URL,
+        format: String
+    ) -> (metadata: ParsedMetadata?, state: MetadataState) {
+        guard format == "png" else {
+            return (nil, .none)
+        }
+
+        do {
+            guard let text = try PNGTextChunkReader.parametersText(at: url),
+                  !text.isEmpty else {
+                return (nil, .none)
+            }
+            return (A1111ParametersParser.parse(text), .parsed)
+        } catch {
+            return (nil, .failed)
+        }
+    }
+
     private static func prepareOne(_ file: ScannedFile) -> PrepareOutcome {
         let start = ContinuousClock.now
 
@@ -371,12 +464,15 @@ struct ScanCoordinator: Sendable {
                     continue
                 }
 
+                let metadata = readMetadata(at: file.url, format: properties.format)
                 let prepared = PreparedScanFile(
                     file: file,
                     sha256: hash.sha256,
                     width: properties.width,
                     height: properties.height,
                     format: properties.format,
+                    metadata: metadata.metadata,
+                    metadataState: metadata.state,
                     stat: after
                 )
                 return .success(prepared, start.duration(to: .now))

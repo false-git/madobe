@@ -70,7 +70,10 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            scanStatus
+            VStack(spacing: 0) {
+                backfillStatus
+                scanStatus
+            }
         }
         .confirmationDialog(
             "フォルダを登録解除しますか？",
@@ -198,6 +201,12 @@ struct SidebarView: View {
             Text(collection.name)
                 .lineLimit(1)
 
+            if library.isTargetCollection(collection) {
+                Image(systemName: "scope")
+                    .foregroundStyle(Color.accentColor)
+                    .help("追加先")
+            }
+
             Spacer()
 
             Text("\(library.count(for: .collection(id)))")
@@ -230,12 +239,49 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
+            Button {
+                library.toggleTargetCollection(collection)
+            } label: {
+                if library.isTargetCollection(collection) {
+                    Label("追加先を解除", systemImage: "checkmark")
+                } else {
+                    Label("追加先に設定", systemImage: "scope")
+                }
+            }
+
+            Divider()
+
             Button("名前を変更") {
                 collectionToRename = collection
             }
             Button("削除", role: .destructive) {
                 collectionToDelete = collection
             }
+        }
+    }
+
+    @ViewBuilder
+    private var backfillStatus: some View {
+        if let backfill = library.metadataBackfill, backfill.isRunning {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(backfill.total > 0
+                        ? "メタデータ解析中: \(backfill.processed) / \(backfill.total)"
+                        : "メタデータを確認中…")
+                        .font(.caption)
+                        .monospacedDigit()
+                    Spacer()
+                }
+
+                if backfill.total > 0 {
+                    ProgressView(value: backfill.progress)
+                        .controlSize(.mini)
+                }
+            }
+            .padding(10)
+            .background(.bar)
         }
     }
 
@@ -273,6 +319,11 @@ struct SidebarView: View {
 
     private func helpText(for folder: FolderRecord) -> String {
         var lines = [folder.path]
+        lines.append(
+            FolderWatcher.isLocalPath(folder.path)
+                ? "自動更新: ローカルフォルダを監視"
+                : "自動更新: 手動再スキャン"
+        )
         if let error = folder.lastScanError {
             lines.append(error)
         }

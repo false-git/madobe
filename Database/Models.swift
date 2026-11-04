@@ -38,6 +38,17 @@ struct ImageRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifi
     var addedAt: String
     var lastViewedAt: String?
     var viewCount: Int
+    var prompt: String?
+    var negativePrompt: String?
+    var seed: Int64?
+    var model: String?
+    var sampler: String?
+    var steps: Int?
+    var cfgScale: Double?
+    var loras: String?
+    var rawParameters: String?
+    var metadataState: Int
+    var metadataParserVersion: Int
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -50,6 +61,17 @@ struct ImageRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifi
         case addedAt = "added_at"
         case lastViewedAt = "last_viewed_at"
         case viewCount = "view_count"
+        case prompt
+        case negativePrompt = "negative_prompt"
+        case seed
+        case model
+        case sampler
+        case steps
+        case cfgScale = "cfg_scale"
+        case loras
+        case rawParameters = "raw_parameters"
+        case metadataState = "metadata_state"
+        case metadataParserVersion = "metadata_parser_version"
     }
 
     mutating func didInsert(_ inserted: InsertionSuccess) {

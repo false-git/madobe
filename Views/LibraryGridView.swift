@@ -141,6 +141,12 @@ struct LibraryGridView: View {
             }
         }
         .contextMenu {
+            if library.targetCollection != nil {
+                Button("追加先に追加") {
+                    addSelectionToTarget(item)
+                }
+            }
+
             Button("コレクションへ追加…") {
                 presentCollectionPicker(for: item)
             }
@@ -207,6 +213,27 @@ struct LibraryGridView: View {
         collectionPickerRequest = CollectionPickerRequest(
             imageIDs: selected.isEmpty ? [item.imageID] : selected
         )
+    }
+
+    private func addSelectionToTarget(_ item: LibraryItem) {
+        selectIfNeeded(item)
+        let selected = library.orderedSelectionIDs
+        let imageIDs = selected.isEmpty ? [item.imageID] : selected
+        Task { @MainActor in
+            _ = await library.addToTargetCollection(imageIDs)
+        }
+    }
+
+    private func addSelectionToTargetOrPresentPicker(_ item: LibraryItem) {
+        selectIfNeeded(item)
+        let selected = library.orderedSelectionIDs
+        let imageIDs = selected.isEmpty ? [item.imageID] : selected
+        Task { @MainActor in
+            let outcome = await library.addToTargetCollection(imageIDs)
+            if outcome == .noTarget {
+                presentCollectionPicker(for: item)
+            }
+        }
     }
 
     @discardableResult
@@ -299,7 +326,7 @@ struct LibraryGridView: View {
             library.requestTagInputFocus()
             return true
         case "c":
-            presentCollectionPicker(for: item)
+            addSelectionToTargetOrPresentPicker(item)
             return true
         default:
             return false
@@ -329,7 +356,17 @@ struct LibraryGridView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if collectionID != nil {
+        if library.isSearchActive {
+            ContentUnavailableView {
+                Label("検索結果がありません", systemImage: "magnifyingglass")
+            } description: {
+                Text("検索語や絞り込み条件を変えてください。")
+            } actions: {
+                Button("条件をクリア") {
+                    library.clearSearch()
+                }
+            }
+        } else if collectionID != nil {
             ContentUnavailableView {
                 Label("コレクションは空です", systemImage: "rectangle.stack")
             } description: {

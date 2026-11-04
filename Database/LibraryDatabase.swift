@@ -190,7 +190,76 @@ final class LibraryDatabase: Sendable {
         }
     }
 
+    /// 指定ディレクトリ配下の既存ファイル行。サブディレクトリ走査用。
+    func fetchFiles(folderID: Int64, underPath path: String) async throws -> [ExistingFileRecord] {
+        let prefix = PathNormalizer.path(path)
+        let lower = prefix + "/"
+        let upper = prefix + "0"
+
+        return try await pool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, image_id, path, size, mtime, is_missing
+                    FROM image_files
+                    WHERE folder_id = ?
+                      AND path >= ?
+                      AND path < ?
+                    """,
+                arguments: [folderID, lower, upper]
+            )
+            return rows.map(Self.makeExistingFileRecord)
+        }
+    }
+
+    /// パス一致の既存ファイル行。個別ファイル走査用。
+    func fetchFiles(folderID: Int64, paths: [String]) async throws -> [ExistingFileRecord] {
+        guard !paths.isEmpty else { return [] }
+        let normalized = Array(Set(paths.map(PathNormalizer.path)))
+
+        return try await pool.read { db in
+            var result: [ExistingFileRecord] = []
+            var index = 0
+            while index < normalized.count {
+                let end = min(index + 500, normalized.count)
+                let chunk = Array(normalized[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count)
+                    .joined(separator: ",")
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT id, image_id, path, size, mtime, is_missing
+                        FROM image_files
+                        WHERE folder_id = ?
+                          AND path IN (\(placeholders))
+                        """,
+                    arguments: StatementArguments([folderID] + chunk)
+                )
+                result.append(contentsOf: rows.map(Self.makeExistingFileRecord))
+                index = end
+            }
+            return result
+        }
+    }
+
     /// 1バッチ分の差分結果を適用する。
+    private static func makeExistingFileRecord(_ row: Row) -> ExistingFileRecord {
+        let fileID: Int64 = row["id"]
+        let imageID: Int64 = row["image_id"]
+        let path: String = row["path"]
+        let size: Int64 = row["size"]
+        let mtime: Double = row["mtime"]
+        let isMissingValue: Int = row["is_missing"]
+        return ExistingFileRecord(
+            fileID: fileID,
+            imageID: imageID,
+            path: path,
+            size: size,
+            mtime: mtime,
+            isMissing: isMissingValue != 0
+        )
+    }
+
     @discardableResult
     func applyScanBatch(
         _ actions: [ScanFileAction],
@@ -269,6 +338,53 @@ final class LibraryDatabase: Sendable {
             }
 
             return changed
+        }
+    }
+
+    /// 明示的に削除されたパスをmissingにする。
+    func markPathsMissing(_ paths: [String]) async throws -> Int {
+        guard !paths.isEmpty else { return 0 }
+        let normalized = Array(Set(paths.map(PathNormalizer.path)))
+
+        return try await pool.write { db in
+            var changed = 0
+            var index = 0
+            while index < normalized.count {
+                let end = min(index + 500, normalized.count)
+                let chunk = Array(normalized[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count)
+                    .joined(separator: ",")
+                try db.execute(
+                    sql: """
+                        UPDATE image_files
+                        SET is_missing = 1
+                        WHERE path IN (\(placeholders)) AND is_missing = 0
+                        """,
+                    arguments: StatementArguments(chunk)
+                )
+                changed += db.changesCount
+                index = end
+            }
+            return changed
+        }
+    }
+
+    /// 明示的に削除されたディレクトリ配下をmissingにする。
+    func markUnderPathMissing(_ path: String) async throws -> Int {
+        let prefix = PathNormalizer.path(path)
+        let lower = prefix + "/"
+        let upper = prefix + "0"
+
+        return try await pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE image_files
+                    SET is_missing = 1
+                    WHERE path >= ? AND path < ? AND is_missing = 0
+                    """,
+                arguments: [lower, upper]
+            )
+            return db.changesCount
         }
     }
 
@@ -385,6 +501,7 @@ final class LibraryDatabase: Sendable {
             if knownImageID != currentImageID {
                 summary.relinkedFiles += 1
             }
+            _ = try updateMetadataIfPending(db, imageID: imageID, file: file)
         } else {
             imageID = try insertImage(db, file: file, addedAt: addedAt)
             summary.insertedImages += 1
@@ -424,6 +541,7 @@ final class LibraryDatabase: Sendable {
         if let knownImageID {
             imageID = knownImageID
             summary.duplicateContents += 1
+            _ = try updateMetadataIfPending(db, imageID: imageID, file: file)
         } else {
             imageID = try insertImage(db, file: file, addedAt: addedAt)
             summary.insertedImages += 1
@@ -451,31 +569,99 @@ final class LibraryDatabase: Sendable {
         file: ScanFileInsert,
         addedAt: String
     ) throws -> Int64 {
+        let metadata = file.metadata
+        let lorasJSON = file.metadataState == .parsed
+            ? LoraCoding.encode(metadata?.loras ?? [])
+            : nil
         let arguments: StatementArguments = [
             file.sha256, file.width, file.height, file.format, addedAt,
+            metadata?.prompt,
+            metadata?.negativePrompt,
+            metadata?.seed,
+            metadata?.model,
+            metadata?.sampler,
+            metadata?.steps,
+            metadata?.cfgScale,
+            lorasJSON,
+            metadata?.rawParameters,
+            file.metadataState.rawValue,
+            MetadataParserVersion.current,
         ]
         try db.execute(
             sql: """
                 INSERT INTO images
-                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
-                VALUES (?, ?, ?, ?, 0, 0, ?, 0)
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count,
+                   prompt, negative_prompt, seed, model, sampler, steps, cfg_scale,
+                   loras, raw_parameters, metadata_state, metadata_parser_version)
+                VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: arguments
         )
         return db.lastInsertedRowID
     }
 
+    /// 既存画像が未処理のときだけ、走査で得たメタデータを補う。
+    private static func updateMetadataIfPending(
+        _ db: Database,
+        imageID: Int64,
+        file: ScanFileInsert
+    ) throws -> Bool {
+        guard file.metadataState != .pending else { return false }
+        guard let state = try Int.fetchOne(
+            db,
+            sql: "SELECT metadata_state FROM images WHERE id = ?",
+            arguments: [imageID]
+        ), state == MetadataState.pending.rawValue else {
+            return false
+        }
+
+        let metadata = file.metadata
+        let lorasJSON = file.metadataState == .parsed
+            ? LoraCoding.encode(metadata?.loras ?? [])
+            : nil
+        try db.execute(
+            sql: """
+                UPDATE images
+                SET prompt = ?, negative_prompt = ?, seed = ?, model = ?,
+                    sampler = ?, steps = ?, cfg_scale = ?, loras = ?,
+                    raw_parameters = ?, metadata_state = ?, metadata_parser_version = ?
+                WHERE id = ?
+                """,
+            arguments: [
+                metadata?.prompt,
+                metadata?.negativePrompt,
+                metadata?.seed,
+                metadata?.model,
+                metadata?.sampler,
+                metadata?.steps,
+                metadata?.cfgScale,
+                lorasJSON,
+                metadata?.rawParameters,
+                file.metadataState.rawValue,
+                MetadataParserVersion.current,
+                imageID,
+            ]
+        )
+        return true
+    }
+
     // MARK: - Library items
 
     func fetchItems(
-        filter: LibraryFilter,
+        query: LibraryQuery,
         sort: LibrarySortOrder = .fileName
     ) async throws -> [LibraryItem] {
-        try await pool.read { db in
-            let (fromSQL, filterClause, filterArguments) = Self.filterSQL(filter)
-            var arguments: [Int64] = [Self.preferredFolderID(for: filter) ?? -1]
-            arguments.append(contentsOf: filterArguments)
+        let parts = Self.queryParts(query)
+        var values: [(any DatabaseValueConvertible)?] = [
+            Self.preferredFolderID(for: query.filter) ?? -1,
+        ]
+        values.append(contentsOf: parts.arguments)
+        let fromSQL = parts.fromSQL
+        let whereSQL = parts.whereSQL
+        let orderSQL = Self.orderSQL(filter: query.filter, sort: sort)
+        let arguments = QueryArguments(values: values)
 
+        return try await pool.read { db in
             let sql = """
             SELECT
               i.id AS image_id,
@@ -505,33 +691,58 @@ final class LibraryDatabase: Sendable {
                 f2.id ASC
               LIMIT 1
             )
-            WHERE \(filterClause)
-            ORDER BY \(Self.orderSQL(filter: filter, sort: sort))
+            WHERE \(whereSQL)
+            ORDER BY \(orderSQL)
             """
 
-            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+            let rows = try Row.fetchAll(
+                db,
+                sql: sql,
+                arguments: StatementArguments(arguments.values)
+            )
             return rows.map(Self.makeItem)
         }
     }
 
-    func fetchCount(filter: LibraryFilter) async throws -> Int {
-        if case .collection(let collectionID) = filter {
-            return try await pool.read { db in
-                try Int.fetchOne(
-                    db,
-                    sql: "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?",
-                    arguments: [collectionID]
-                ) ?? 0
-            }
-        }
+    /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
+    func fetchItems(
+        filter: LibraryFilter,
+        sort: LibrarySortOrder = .fileName
+    ) async throws -> [LibraryItem] {
+        try await fetchItems(query: LibraryQuery(filter: filter), sort: sort)
+    }
 
+    func fetchCount(query: LibraryQuery) async throws -> Int {
+        let parts = Self.queryParts(query)
+        let fromSQL = parts.fromSQL
+        let whereSQL = parts.whereSQL
+        let arguments = QueryArguments(values: parts.arguments)
         return try await pool.read { db in
-            let (_, filterClause, arguments) = Self.filterSQL(filter)
-            return try Int.fetchOne(
+            try Int.fetchOne(
                 db,
-                sql: "SELECT COUNT(*) FROM images i WHERE \(filterClause)",
-                arguments: StatementArguments(arguments)
+                sql: "SELECT COUNT(*) FROM \(fromSQL) WHERE \(whereSQL)",
+                arguments: StatementArguments(arguments.values)
             ) ?? 0
+        }
+    }
+
+    /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
+    func fetchCount(filter: LibraryFilter) async throws -> Int {
+        try await fetchCount(query: LibraryQuery(filter: filter))
+    }
+
+    func fetchModels() async throws -> [String] {
+        try await pool.read { db in
+            try String.fetchAll(
+                db,
+                sql: """
+                    SELECT DISTINCT model
+                    FROM images
+                    WHERE model IS NOT NULL AND model <> ''
+                    ORDER BY model COLLATE NOCASE
+                    LIMIT 500
+                    """
+            )
         }
     }
 
@@ -580,6 +791,66 @@ final class LibraryDatabase: Sendable {
                 [collectionID]
             )
         }
+    }
+
+    private struct QueryParts {
+        let fromSQL: String
+        let whereSQL: String
+        let arguments: [(any DatabaseValueConvertible)?]
+    }
+
+    /// GRDBの引数配列はexistentialを含むため、読み取りクロージャへ渡す用に包む。
+    private struct QueryArguments: @unchecked Sendable {
+        let values: [(any DatabaseValueConvertible)?]
+    }
+
+    private static func queryParts(_ query: LibraryQuery) -> QueryParts {
+        let (baseFrom, filterClause, filterArguments) = filterSQL(query.filter)
+        var fromSQL = baseFrom
+        var clauses = [filterClause]
+        var arguments: [(any DatabaseValueConvertible)?] = filterArguments.map {
+            $0 as (any DatabaseValueConvertible)?
+        }
+
+        if let ftsQuery = FTSQueryBuilder.make(query.normalizedSearchText) {
+            fromSQL += " JOIN images_fts ON images_fts.rowid = i.id"
+            clauses.append("images_fts MATCH ?")
+            arguments.append(ftsQuery)
+        }
+
+        if let model = query.normalizedModel {
+            clauses.append("i.model = ?")
+            arguments.append(model)
+        }
+
+        if let seed = query.seed {
+            clauses.append("i.seed = ?")
+            arguments.append(seed)
+        }
+
+        if let rating = query.effectiveMinimumRating {
+            clauses.append("i.rating >= ?")
+            arguments.append(rating)
+        }
+
+        if let lora = query.normalizedLoraName {
+            clauses.append("""
+                i.loras IS NOT NULL
+                AND json_valid(i.loras)
+                AND EXISTS (
+                  SELECT 1
+                  FROM json_each(i.loras) j
+                  WHERE instr(lower(json_extract(j.value, '$.name')), lower(?)) > 0
+                )
+                """)
+            arguments.append(lora)
+        }
+
+        return QueryParts(
+            fromSQL: fromSQL,
+            whereSQL: clauses.joined(separator: " AND "),
+            arguments: arguments
+        )
     }
 
     private static func orderSQL(filter: LibraryFilter, sort: LibrarySortOrder) -> String {

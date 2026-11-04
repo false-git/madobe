@@ -84,8 +84,11 @@ targets:
       - path: Database
         excludes: [".gitkeep"]
       - path: Scanner
+      - path: Metadata
+        excludes: [".gitkeep"]
       - path: Library/LibraryFilter.swift
       - path: Library/LibraryItem.swift
+      - path: Library/LibraryQuery.swift
       - path: Tools/library-benchmark.swift
     dependencies:
       - package: GRDB

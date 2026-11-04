@@ -10,7 +10,11 @@ final class LibraryStore {
     private(set) var service: LibraryService?
     private(set) var openError: String?
 
-    var filter: LibraryFilter = .all
+    private(set) var query = LibraryQuery()
+    var filter: LibraryFilter {
+        get { query.filter }
+        set { query.filter = newValue }
+    }
     var sortOrder: LibrarySortOrder
     private let defaults: UserDefaults
     private let sessionShuffle = SessionShuffle()
@@ -23,6 +27,10 @@ final class LibraryStore {
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var tagFocusRequest = 0
+    private(set) var searchFocusRequest = 0
+    private(set) var modelSuggestions: [String] = []
+    private(set) var targetCollectionID: Int64?
+    private(set) var feedback: TransientFeedback?
     private(set) var selection = SelectionState.empty
 
     var selectedImageIDs: Set<Int64> { selection.ids }
@@ -41,6 +49,10 @@ final class LibraryStore {
     private(set) var scanProgress: ScanProgress?
     private(set) var lastScanSummary: ScanSummary?
     private(set) var isScanning = false
+    private(set) var metadataBackfill: MetadataBackfillCoordinator?
+    private var folderWatcher: FolderWatcher?
+    private var watchScheduler: FolderWatchScheduler?
+    private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
 
     private var scanTask: Task<Void, Never>?
     private var queuedFolders: [FolderRecord] = []
@@ -48,6 +60,8 @@ final class LibraryStore {
     private var lastItemReload = Date.distantPast
     private var reloadGeneration = 0
     private var countsGeneration = 0
+    private var searchTask: Task<Void, Never>?
+    private var feedbackClearTask: Task<Void, Never>?
 
     var cellWidth: Double {
         didSet {
@@ -65,6 +79,9 @@ final class LibraryStore {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        targetCollectionID = defaults
+            .string(forKey: AppSettings.targetCollectionIDKey)
+            .flatMap(Int64.init)
 
         let storedSort = defaults.string(forKey: AppSettings.librarySortOrderKey)
         let loadedSort = storedSort.flatMap(LibrarySortOrder.init(rawValue:))
@@ -85,6 +102,21 @@ final class LibraryStore {
             let database = try LibraryDatabase(url: databaseURL)
             self.database = database
             self.service = LibraryService(database: database)
+            self.metadataBackfill = MetadataBackfillCoordinator(database: database)
+
+            let scheduler = FolderWatchScheduler { [weak self] folderID, changeSet in
+                self?.applyFolderChanges(folderID: folderID, changeSet: changeSet)
+            }
+            let watcher = FolderWatcher()
+            watcher.onEvents = { [weak scheduler] folderID, folderPath, events in
+                scheduler?.noteEvents(
+                    folderID: folderID,
+                    folderPath: folderPath,
+                    events: events
+                )
+            }
+            self.watchScheduler = scheduler
+            self.folderWatcher = watcher
             if PerformanceLog.isEnabled {
                 let milliseconds = PerformanceLog.milliseconds(start.duration(to: .now))
                 PerformanceLog.logger.info("library.open \(milliseconds, privacy: .public)ms")
@@ -111,6 +143,8 @@ final class LibraryStore {
         await refreshReachability()
         await reloadItems()
         await refreshCounts()
+        startMetadataBackfill()
+        refreshFolderWatchers()
     }
 
     // MARK: - Items and folders
@@ -138,6 +172,206 @@ final class LibraryStore {
             sortOrder = collectionSortOrders[id] ?? .manual
         } else {
             sortOrder = librarySortOrder
+        }
+    }
+
+    // MARK: - Search
+
+    var searchText: String { query.searchText }
+
+    var isSearchActive: Bool { query.isActive }
+
+    func setSearchText(_ text: String) {
+        let clamped = String(text.prefix(200))
+        guard query.searchText != clamped else { return }
+        query.searchText = clamped
+        selection = .empty
+        scheduleSearchReload()
+    }
+
+    func applySearchTextNow() {
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func applySearchFilters(
+        model: String?,
+        seed: Int64?,
+        loraName: String?,
+        minimumRating: Int?
+    ) {
+        let newModel = normalizedOptionalText(model)
+        let newLora = normalizedOptionalText(loraName)
+        let newRating = minimumRating.flatMap { value in
+            value > 0 ? min(max(value, 1), 5) : nil
+        }
+
+        guard query.model != newModel
+            || query.seed != seed
+            || query.loraName != newLora
+            || query.minimumRating != newRating else {
+            return
+        }
+
+        query.model = newModel
+        query.seed = seed
+        query.loraName = newLora
+        query.minimumRating = newRating
+        selection = .empty
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func clearSearch() {
+        guard query.isActive else { return }
+        query.searchText = ""
+        query.model = nil
+        query.seed = nil
+        query.loraName = nil
+        query.minimumRating = nil
+        selection = .empty
+        searchTask?.cancel()
+        Task { await reloadItems() }
+    }
+
+    func requestSearchFocus() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.title == "Madobe" })
+            ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+            window.makeKeyAndOrderFront(nil)
+        }
+        searchFocusRequest += 1
+    }
+
+    func refreshModels() async {
+        guard let service else { return }
+        modelSuggestions = (try? await service.fetchModels()) ?? []
+    }
+
+    private func scheduleSearchReload() {
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await self?.reloadItems()
+        }
+    }
+
+    private func normalizedOptionalText(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: - Target collection and feedback
+
+    var targetCollection: CollectionRecord? {
+        guard let targetCollectionID else { return nil }
+        return collections.first(where: { $0.id == targetCollectionID })
+    }
+
+    func setTargetCollection(_ collection: CollectionRecord?) {
+        let newID = collection?.id
+        guard targetCollectionID != newID else { return }
+        targetCollectionID = newID
+        saveTargetCollectionID()
+
+        if let collection {
+            showFeedback(
+                "「\(collection.name)」を追加先に設定しました。",
+                style: .info
+            )
+        } else {
+            showFeedback("追加先を解除しました。", style: .info)
+        }
+    }
+
+    func toggleTargetCollection(_ collection: CollectionRecord) {
+        guard let id = collection.id else { return }
+        if targetCollectionID == id {
+            setTargetCollection(nil)
+        } else {
+            setTargetCollection(collection)
+        }
+    }
+
+    func isTargetCollection(_ collection: CollectionRecord) -> Bool {
+        targetCollectionID != nil && targetCollectionID == collection.id
+    }
+
+    @discardableResult
+    func addToTargetCollection(
+        _ imageIDs: [Int64],
+        feedbackDuration: Duration = .milliseconds(2500)
+    ) async -> TargetAddOutcome {
+        guard let targetCollection else { return .noTarget }
+        guard !imageIDs.isEmpty else {
+            return .failed("追加する画像がありません。")
+        }
+        guard let result = await addImages(imageIDs, to: targetCollection) else {
+            let message = errorMessage ?? "コレクションへ追加できませんでした。"
+            showFeedback(message, style: .error, duration: feedbackDuration)
+            return .failed(message)
+        }
+
+        let message: String
+        if result.added > 0, result.skipped > 0 {
+            message = "「\(targetCollection.name)」に\(result.added)枚追加、\(result.skipped)枚は追加済み"
+        } else if result.added > 0 {
+            message = "「\(targetCollection.name)」に\(result.added)枚追加しました"
+        } else {
+            message = "「\(targetCollection.name)」には追加済みです"
+        }
+
+        showFeedback(
+            message,
+            style: result.added > 0 ? .success : .info,
+            duration: feedbackDuration
+        )
+        return .added(
+            collectionName: targetCollection.name,
+            added: result.added,
+            skipped: result.skipped
+        )
+    }
+
+    func showFeedback(
+        _ message: String,
+        style: TransientFeedback.Style = .success,
+        duration: Duration = .milliseconds(2500)
+    ) {
+        feedbackClearTask?.cancel()
+        let item = TransientFeedback(message: message, style: style)
+        feedback = item
+
+        feedbackClearTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            guard self?.feedback?.id == item.id else { return }
+            self?.feedback = nil
+        }
+    }
+
+    func dismissFeedback() {
+        feedbackClearTask?.cancel()
+        feedbackClearTask = nil
+        feedback = nil
+    }
+
+    private func saveTargetCollectionID() {
+        if let targetCollectionID {
+            defaults.set(String(targetCollectionID), forKey: AppSettings.targetCollectionIDKey)
+        } else {
+            defaults.removeObject(forKey: AppSettings.targetCollectionIDKey)
+        }
+    }
+
+    private func validateTargetCollection() {
+        guard let targetCollectionID else { return }
+        guard collections.contains(where: { $0.id == targetCollectionID }) else {
+            self.targetCollectionID = nil
+            saveTargetCollectionID()
+            return
         }
     }
 
@@ -317,7 +551,8 @@ final class LibraryStore {
 
         reloadGeneration += 1
         let generation = reloadGeneration
-        let requestedFilter = filter
+        let requestedQuery = query
+        let requestedFilter = requestedQuery.filter
         let requestedSort = sortOrder
 
         isLoading = true
@@ -331,11 +566,11 @@ final class LibraryStore {
         let start = ContinuousClock.now
         do {
             let fetched = try await service.fetchItems(
-                filter: requestedFilter,
+                query: requestedQuery,
                 sort: requestedSort
             )
             guard generation == reloadGeneration,
-                  filter == requestedFilter,
+                  query == requestedQuery,
                   sortOrder == requestedSort else {
                 PerformanceLog.signposter.endInterval("library.query", interval)
                 return
@@ -381,6 +616,7 @@ final class LibraryStore {
         guard let service else { return }
         do {
             collections = try await service.fetchCollections()
+            validateTargetCollection()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -453,6 +689,11 @@ final class LibraryStore {
         return (try? await service.fetchTags(forImageID: imageID)) ?? []
     }
 
+    func imageMetadata(for imageID: Int64) async -> ImageMetadataRecord? {
+        guard let service else { return nil }
+        return try? await service.fetchMetadata(imageID: imageID)
+    }
+
     // MARK: - Collections
 
     func collectionCount(for collection: CollectionRecord) -> Int {
@@ -506,10 +747,16 @@ final class LibraryStore {
 
     func deleteCollection(_ collection: CollectionRecord) async {
         guard let service, let id = collection.id else { return }
+        let wasTarget = targetCollectionID == id
 
         do {
             try await service.deleteCollection(id: id)
             collectionSortOrders.removeValue(forKey: id)
+            if wasTarget {
+                targetCollectionID = nil
+                saveTargetCollectionID()
+                showFeedback("追加先を解除しました。", style: .info)
+            }
             saveCollectionSortOrders()
             if case .collection(let currentID) = filter, currentID == id {
                 filter = .all
@@ -729,10 +976,21 @@ final class LibraryStore {
         }
     }
 
+    private var reachableFolderIDs: Set<Int64> {
+        Set(folders.compactMap(\.id)).subtracting(unreachableFolderIDs)
+    }
+
+    private func startMetadataBackfill() {
+        guard let metadataBackfill else { return }
+        metadataBackfill.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill.start()
+    }
+
     func refreshReachability() async {
         let folders = self.folders
         guard !folders.isEmpty else {
             unreachableFolderIDs = []
+            metadataBackfill?.updateReachableFolders([])
             return
         }
 
@@ -753,6 +1011,8 @@ final class LibraryStore {
         }.value
 
         unreachableFolderIDs = unreachable
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        refreshFolderWatchers()
     }
 
     // MARK: - Folder registration
@@ -800,6 +1060,7 @@ final class LibraryStore {
         }
 
         await refreshFolders()
+        refreshFolderWatchers()
 
         if let first = added.first, let id = first.id {
             filter = .folder(id)
@@ -828,10 +1089,171 @@ final class LibraryStore {
             }
             unreachableFolderIDs.remove(id)
             await refreshFolders()
+            metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+            refreshFolderWatchers()
             await reloadItems()
             await refreshCounts()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Automatic folder watching
+
+    private func refreshFolderWatchers() {
+        guard let folderWatcher else { return }
+        let reachable = folders.filter { folder in
+            guard let id = folder.id else { return false }
+            return !unreachableFolderIDs.contains(id)
+        }
+        folderWatcher.update(folders: reachable)
+    }
+
+    private func applyFolderChanges(
+        folderID: Int64,
+        changeSet: FolderChangeSet
+    ) {
+        guard let folder = folders.first(where: { $0.id == folderID }) else { return }
+        guard !unreachableFolderIDs.contains(folderID) else { return }
+        PerformanceLog.signposter.emitEvent("scan.fsevents")
+        if PerformanceLog.isEnabled {
+            PerformanceLog.logger.info(
+                "scan.fsevents folder=\(folderID, privacy: .public) files=\(changeSet.files.count, privacy: .public) dirs=\(changeSet.directories.count, privacy: .public) full=\(changeSet.requiresFullScan, privacy: .public)"
+            )
+        }
+
+        if isScanning {
+            queuedFolderChanges[folderID, default: FolderChangeSet()].merge(changeSet)
+            return
+        }
+        startAutoScan(folder: folder, changeSet: changeSet)
+    }
+
+    private func startAutoScan(
+        folder: FolderRecord,
+        changeSet: FolderChangeSet
+    ) {
+        guard let database else { return }
+        guard !changeSet.isEmpty else { return }
+
+        if isScanning {
+            queuedFolderChanges[folder.id ?? -1, default: FolderChangeSet()].merge(changeSet)
+            return
+        }
+
+        isScanning = true
+        scanProgress = nil
+        lastScanSummary = nil
+        errorMessage = nil
+        metadataBackfill?.pause()
+
+        scanTask = Task { [weak self] in
+            await self?.performAutoScan(
+                folder: folder,
+                changeSet: changeSet,
+                database: database
+            )
+        }
+    }
+
+    private func performAutoScan(
+        folder: FolderRecord,
+        changeSet: FolderChangeSet,
+        database: LibraryDatabase
+    ) async {
+        let interval = PerformanceLog.signposter.beginInterval("scan.auto")
+        let startedAt = ContinuousClock.now
+        defer {
+            PerformanceLog.signposter.endInterval("scan.auto", interval)
+            if PerformanceLog.isEnabled {
+                let milliseconds = PerformanceLog.milliseconds(
+                    startedAt.duration(to: .now)
+                )
+                PerformanceLog.logger.info(
+                    "scan.auto \(milliseconds, privacy: .public)ms folder=\(folder.id ?? -1, privacy: .public) files=\(changeSet.files.count, privacy: .public) dirs=\(changeSet.directories.count, privacy: .public) full=\(changeSet.requiresFullScan, privacy: .public)"
+                )
+            }
+        }
+
+        let missingFiles = changeSet.missingFiles.filter {
+            !FileManager.default.fileExists(atPath: $0)
+        }
+        if !missingFiles.isEmpty {
+            _ = try? await database.markPathsMissing(Array(missingFiles))
+        }
+        for directory in changeSet.missingDirectories
+        where !FileManager.default.fileExists(atPath: directory) {
+            _ = try? await database.markUnderPathMissing(directory)
+        }
+
+        var scopes: [ScanScope] = []
+        if changeSet.requiresFullScan {
+            scopes = [.folder(folder.path)]
+        } else {
+            if !changeSet.files.isEmpty {
+                scopes.append(.files(Array(changeSet.files)))
+            }
+            for directory in changeSet.directories
+            where FileManager.default.fileExists(atPath: directory) {
+                scopes.append(.directory(directory))
+            }
+        }
+
+        var scanErrors: [String] = []
+        for scope in scopes {
+            if Task.isCancelled { break }
+            let coordinator = ScanCoordinator(
+                database: database,
+                walker: FolderWalker(strategy: ScanSettings.walkerStrategy)
+            )
+
+            do {
+                for try await event in coordinator.scan(folder: folder, scope: scope) {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .progress(let progress):
+                        scanProgress = progress
+                        await reloadItemsIfNeeded()
+                    case .completed(let summary):
+                        lastScanSummary = summary
+                    }
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                scanErrors.append("\(folder.label ?? folder.path): \(error.localizedDescription)")
+            }
+        }
+
+        if !scanErrors.isEmpty {
+            errorMessage = scanErrors.joined(separator: "\n")
+        }
+
+        await refreshFolders()
+        await refreshReachability()
+        await reloadItemsIfNeeded(force: true)
+        await refreshTags()
+        await refreshCounts()
+        refreshFolderWatchers()
+
+        isScanning = false
+        scanProgress = nil
+        scanTask = nil
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill?.resume()
+        metadataBackfill?.start()
+
+        if !queuedFolders.isEmpty {
+            let queued = queuedFolders
+            queuedFolders = []
+            startScan(folders: queued)
+        } else if !queuedFolderChanges.isEmpty {
+            let queued = queuedFolderChanges
+            queuedFolderChanges.removeAll()
+            if let first = queued.first,
+               let folder = folders.first(where: { $0.id == first.key }) {
+                startAutoScan(folder: folder, changeSet: first.value)
+            }
         }
     }
 
@@ -848,6 +1270,7 @@ final class LibraryStore {
 
     func cancelScan() {
         queuedFolders.removeAll()
+        queuedFolderChanges.removeAll()
         scanTask?.cancel()
     }
 
@@ -871,6 +1294,7 @@ final class LibraryStore {
         scanProgress = nil
         lastScanSummary = nil
         errorMessage = nil
+        metadataBackfill?.pause()
 
         scanTask = Task { [weak self] in
             await self?.performScan(targets: targets, database: database)
@@ -946,6 +1370,10 @@ final class LibraryStore {
         scanProgress = nil
         scanTask = nil
 
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill?.resume()
+        metadataBackfill?.start()
+
         if folderErrors.isEmpty, unreachableFolderIDs.isEmpty, !wasCancelled {
             await ThumbnailDiskCache.shared.removeLegacyCacheIfNeeded()
         }
@@ -958,6 +1386,13 @@ final class LibraryStore {
             queuedFolders = []
             if !queued.isEmpty {
                 startScan(folders: queued)
+            }
+        } else if !queuedFolderChanges.isEmpty {
+            let queued = queuedFolderChanges
+            queuedFolderChanges.removeAll()
+            if let first = queued.first,
+               let folder = folders.first(where: { $0.id == first.key }) {
+                startAutoScan(folder: folder, changeSet: first.value)
             }
         }
     }

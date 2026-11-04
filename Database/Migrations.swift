@@ -1,13 +1,16 @@
 import Foundation
 import GRDB
 
-/// スキーマのマイグレーション。v1はM2、v2はM3の範囲。
+/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4の範囲。
 /// 既存DBを壊さないよう、適用済みの版は変更しない。
 enum Migrations {
+    static let allIdentifiers = ["v1", "v2", "v3"]
+
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         registerV1(&migrator)
         registerV2(&migrator)
+        registerV3(&migrator)
         return migrator
     }
 
@@ -15,6 +18,14 @@ enum Migrations {
     static var v1OnlyMigrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         registerV1(&migrator)
+        return migrator
+    }
+
+    /// テストでv2のDBを作るときだけ使う。
+    static var v2OnlyMigrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV1(&migrator)
+        registerV2(&migrator)
         return migrator
     }
 
@@ -28,6 +39,12 @@ enum Migrations {
         migrator.registerMigration("v2") { db in
             try db.execute(sql: v2SQL)
             try backfillNameSortKeys(db)
+        }
+    }
+
+    private static func registerV3(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v3") { db in
+            try db.execute(sql: v3SQL)
         }
     }
 
@@ -127,5 +144,49 @@ enum Migrations {
     ALTER TABLE image_files ADD COLUMN name_sort_key TEXT NOT NULL DEFAULT '';
     CREATE INDEX idx_image_files_name_sort
       ON image_files(name_sort_key);
+    """
+
+    private static let v3SQL = """
+    ALTER TABLE images ADD COLUMN prompt TEXT;
+    ALTER TABLE images ADD COLUMN negative_prompt TEXT;
+    ALTER TABLE images ADD COLUMN seed INTEGER;
+    ALTER TABLE images ADD COLUMN model TEXT;
+    ALTER TABLE images ADD COLUMN sampler TEXT;
+    ALTER TABLE images ADD COLUMN steps INTEGER;
+    ALTER TABLE images ADD COLUMN cfg_scale REAL;
+    ALTER TABLE images ADD COLUMN loras TEXT;
+    ALTER TABLE images ADD COLUMN raw_parameters TEXT;
+    ALTER TABLE images ADD COLUMN metadata_state INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE images ADD COLUMN metadata_parser_version INTEGER NOT NULL DEFAULT 0;
+
+    CREATE INDEX idx_images_seed ON images(seed);
+    CREATE INDEX idx_images_model ON images(model);
+    CREATE INDEX idx_images_metadata_state ON images(metadata_state, id);
+
+    CREATE VIRTUAL TABLE images_fts USING fts5(
+      prompt,
+      negative_prompt,
+      content='images',
+      content_rowid='id'
+    );
+
+    CREATE TRIGGER images_fts_ai AFTER INSERT ON images BEGIN
+      INSERT INTO images_fts(rowid, prompt, negative_prompt)
+      VALUES (new.id, new.prompt, new.negative_prompt);
+    END;
+
+    CREATE TRIGGER images_fts_ad AFTER DELETE ON images BEGIN
+      INSERT INTO images_fts(images_fts, rowid, prompt, negative_prompt)
+      VALUES ('delete', old.id, old.prompt, old.negative_prompt);
+    END;
+
+    CREATE TRIGGER images_fts_au AFTER UPDATE OF prompt, negative_prompt ON images BEGIN
+      INSERT INTO images_fts(images_fts, rowid, prompt, negative_prompt)
+      VALUES ('delete', old.id, old.prompt, old.negative_prompt);
+      INSERT INTO images_fts(rowid, prompt, negative_prompt)
+      VALUES (new.id, new.prompt, new.negative_prompt);
+    END;
+
+    INSERT INTO images_fts(images_fts) VALUES ('rebuild');
     """
 }

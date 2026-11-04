@@ -17,8 +17,8 @@ enum DatabaseBackup {
     static let directoryName = "Backups"
     static let retentionCount = 3
 
-    /// v1が適用済みでv2が未適用のときだけバックアップする。
-    /// 新規DBや適用済みDBでは何もしない。
+    /// 既存DBに未適用のマイグレーションがあるときだけバックアップする。
+    /// 新規DBや全版適用済みのDBでは何もしない。
     @discardableResult
     static func createIfNeeded(
         pool: DatabasePool,
@@ -29,7 +29,8 @@ enum DatabaseBackup {
         let applied = try pool.read { db in
             try migrator.appliedIdentifiers(db)
         }
-        guard applied.contains("v1"), !applied.contains("v2") else { return nil }
+        guard !applied.isEmpty else { return nil }
+        guard !Set(migrator.migrations).isSubset(of: applied) else { return nil }
         guard FileManager.default.fileExists(atPath: databaseURL.path) else { return nil }
 
         do {

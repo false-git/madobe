@@ -10,6 +10,7 @@ struct ViewerWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var image: NSImage?
+    @State private var metadata: ImageMetadataRecord?
     @State private var isLoading = false
     @State private var navigationStart: ContinuousClock.Instant?
     @State private var navigationInterval: OSSignpostIntervalState?
@@ -111,11 +112,28 @@ struct ViewerWindow: View {
                     bottomBar
                 }
             }
+            .overlay(alignment: .bottom) {
+                FeedbackOverlay(feedback: library.feedback) {
+                    library.dismissFeedback()
+                }
+                .padding(.bottom, isFullScreen ? 24 : 72)
+                .animation(.easeInOut(duration: 0.15), value: library.feedback)
+            }
             .overlay {
                 KeyEventView(onKeyDown: handleKey)
             }
             .task(id: loadRequest(for: proxy.size)) {
                 await load(request: loadRequest(for: proxy.size))
+            }
+            .task(id: viewer.currentImageID) {
+                guard let imageID = viewer.currentImageID else {
+                    metadata = nil
+                    return
+                }
+                metadata = nil
+                let loaded = await library.imageMetadata(for: imageID)
+                guard !Task.isCancelled else { return }
+                metadata = loaded
             }
         }
         .frame(minWidth: 480, minHeight: 320)
@@ -386,6 +404,25 @@ struct ViewerWindow: View {
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.7))
             }
+
+            if let metadata, metadata.state == .parsed {
+                if let seed = metadata.seed {
+                    Text("Seed \(seed)")
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                if let model = metadata.model {
+                    Text(model)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                if let steps = metadata.steps, let cfg = metadata.cfgScale {
+                    Text("Steps \(steps) · CFG \(cfg.formatted(.number.precision(.fractionLength(0...2))))")
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
         }
         .font(.callout)
         .padding(.horizontal, 16)
@@ -584,11 +621,21 @@ struct ViewerWindow: View {
             }
             return false
         case "c":
-            if currentItem != nil {
-                showsCollectionPicker = true
-                return true
+            guard let item = currentItem else { return false }
+            let imageID = item.imageID
+            let feedbackDuration: Duration = isFullScreen
+                ? .milliseconds(1500)
+                : .milliseconds(2500)
+            Task { @MainActor in
+                let outcome = await library.addToTargetCollection(
+                    [imageID],
+                    feedbackDuration: feedbackDuration
+                )
+                if outcome == .noTarget {
+                    showsCollectionPicker = true
+                }
             }
-            return false
+            return true
         default:
             return false
         }

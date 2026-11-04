@@ -22,8 +22,12 @@ struct LibraryBenchmark {
         var collectionCount = 0
         var collectionSize = 0
         var seedImageCount = 0
+        var seedMetadataCount = 0
         var createV1Schema = false
+        var createV2Schema = false
         var migrateOnly = false
+        var benchmarkMetadata = false
+        var benchmarkSearch = false
     }
 
     static func main() async {
@@ -75,9 +79,12 @@ struct LibraryBenchmark {
             exit(1)
         }
 
-        if options.createV1Schema {
+        if options.createV1Schema || options.createV2Schema {
             do {
-                try createV1Database(seedImageCount: options.seedImageCount)
+                try createDatabase(
+                    schema: options.createV2Schema ? .v2 : .v1,
+                    seedImageCount: options.seedImageCount
+                )
             } catch {
                 print("error: \(error)")
                 exit(1)
@@ -156,6 +163,22 @@ struct LibraryBenchmark {
             if options.seedImageCount > 0 {
                 let seeded = try await seedImages(database, count: options.seedImageCount)
                 print("seeded images: \(seeded)")
+            }
+
+            if options.seedMetadataCount > 0 {
+                let seeded = try await seedMetadata(
+                    database,
+                    count: options.seedMetadataCount
+                )
+                print("seeded metadata: \(seeded)")
+            }
+
+            if options.benchmarkMetadata {
+                try await runMetadataBenchmark(database)
+            }
+
+            if options.benchmarkSearch {
+                try await runSearchBenchmark(database)
             }
 
             if options.benchmarkFilters {
@@ -257,6 +280,24 @@ struct LibraryBenchmark {
             case "--create-v1":
                 options.createV1Schema = true
 
+            case "--create-v2":
+                options.createV2Schema = true
+
+            case "--seed-metadata":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value >= 0 else {
+                    throw BenchmarkError.missingValue("--seed-metadata")
+                }
+                options.seedMetadataCount = value
+
+            case "--metadata":
+                options.benchmarkMetadata = true
+
+            case "--search":
+                options.benchmarkSearch = true
+
             case "--migrate-only":
                 options.migrateOnly = true
 
@@ -271,14 +312,20 @@ struct LibraryBenchmark {
             index += 1
         }
 
-        guard !options.folders.isEmpty || options.createV1Schema || options.migrateOnly else {
+        guard !options.folders.isEmpty
+            || options.createV1Schema
+            || options.createV2Schema
+            || options.migrateOnly
+            || options.seedMetadataCount > 0
+            || options.benchmarkMetadata
+            || options.benchmarkSearch else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--create-v1] [--migrate-only] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -310,8 +357,30 @@ struct LibraryBenchmark {
         }
     }
 
-    /// M3の移行計測用に、v1スキーマのDBと合成画像行を作る。
-    private static func createV1Database(seedImageCount: Int) throws {
+    private enum CreationSchema {
+        case v1
+        case v2
+
+        var name: String {
+            switch self {
+            case .v1: return "v1"
+            case .v2: return "v2"
+            }
+        }
+
+        var migrator: DatabaseMigrator {
+            switch self {
+            case .v1: return Migrations.v1OnlyMigrator
+            case .v2: return Migrations.v2OnlyMigrator
+            }
+        }
+    }
+
+    /// 移行計測用に、指定スキーマのDBと合成画像行を作る。
+    private static func createDatabase(
+        schema: CreationSchema,
+        seedImageCount: Int
+    ) throws {
         let databaseURL = DatabaseLocation.databaseURL
         let dataRoot = DatabaseLocation.dataRootURL
         try FileManager.default.createDirectory(
@@ -330,12 +399,12 @@ struct LibraryBenchmark {
         try? FileManager.default.removeItem(at: backupDirectory)
 
         let queue = try DatabaseQueue(path: databaseURL.path)
-        try Migrations.v1OnlyMigrator.migrate(queue)
+        try schema.migrator.migrate(queue)
 
         try queue.write { db in
             try db.execute(
                 sql: "INSERT INTO folders (path, added_at) VALUES (?, ?)",
-                arguments: ["/tmp/madobe-bench-v1", ISO8601Timestamp.now()]
+                arguments: ["/tmp/madobe-bench-\(schema.name)", ISO8601Timestamp.now()]
             )
             let folderID = db.lastInsertedRowID
 
@@ -353,11 +422,11 @@ struct LibraryBenchmark {
 
             for index in 0..<seedImageCount {
                 try imageStatement.execute(
-                    arguments: ["bench-v1-\(index)", addedAt]
+                    arguments: ["bench-\(schema.name)-\(index)", addedAt]
                 )
                 let imageID = db.lastInsertedRowID
                 let fileName = String(format: "img%05d.png", index)
-                let path = "/tmp/madobe-bench-v1/\(fileName)"
+                let path = "/tmp/madobe-bench-\(schema.name)/\(fileName)"
                 try fileStatement.execute(arguments: [
                     imageID, path, folderID, fileName,
                     Double(index), SortKey.make(from: path),
@@ -366,7 +435,120 @@ struct LibraryBenchmark {
         }
         try queue.close()
 
-        print("created v1 database: images=\(seedImageCount) path=\(databaseURL.path)")
+        print("created \(schema.name) database: images=\(seedImageCount) path=\(databaseURL.path)")
+    }
+
+    /// 検索計測用に、既存画像へ決定的なメタデータを直接入れる。
+    private static func seedMetadata(
+        _ database: LibraryDatabase,
+        count: Int
+    ) async throws -> Int {
+        try await database.pool.write { db in
+            let ids = try Int64.fetchAll(
+                db,
+                sql: "SELECT id FROM images ORDER BY id LIMIT ?",
+                arguments: [count]
+            )
+            let statement = try db.makeStatement(sql: """
+                UPDATE images
+                SET prompt = ?, negative_prompt = ?, seed = ?, model = ?,
+                    sampler = ?, steps = ?, cfg_scale = ?, loras = ?,
+                    raw_parameters = ?, rating = ?, metadata_state = 1,
+                    metadata_parser_version = ?
+                WHERE id = ?
+                """)
+            for (index, id) in ids.enumerated() {
+                let prompt = "bench prompt \(index), masterpiece, best quality"
+                let raw = "\(prompt)\nSteps: 20, Sampler: Euler a, CFG scale: 7, Seed: \(1_000 + index), Model: model-\(index % 10)"
+                try statement.execute(arguments: [
+                    prompt,
+                    "lowres, bad anatomy",
+                    Int64(1_000 + index),
+                    "model-\(index % 10)",
+                    "Euler a",
+                    20,
+                    7.0,
+                    LoraCoding.encode([
+                        LoraEntry(name: "lora-\(index % 5)", weight: 0.8),
+                    ]),
+                    raw,
+                    index % 6,
+                    MetadataParserVersion.current,
+                    id,
+                ])
+            }
+            return ids.count
+        }
+    }
+
+    private static func runMetadataBenchmark(_ database: LibraryDatabase) async throws {
+        let before = try await database.fetchMetadataStateCounts()
+        let folders = try await database.fetchFolders()
+        let reachable = Set(folders.compactMap(\.id))
+        let pending = try await database.fetchPendingMetadataCount(
+            reachableFolderIDs: reachable
+        )
+
+        let start = ContinuousClock.now
+        let engine = MetadataBackfillEngine(database: database, batchSize: 50)
+        let stats = try await engine.run(reachableFolderIDs: reachable)
+        let duration = start.duration(to: .now)
+        let after = try await database.fetchMetadataStateCounts()
+
+        print(String(
+            format: "metadata: pendingBefore=%d processed=%d updated=%d skipped=%d duration=%.1fms",
+            pending,
+            stats.processed,
+            stats.updated,
+            stats.skipped,
+            milliseconds(duration)
+        ))
+        print("metadata states before: \(formatStates(before))")
+        print("metadata states after:  \(formatStates(after))")
+    }
+
+    private static func formatStates(_ counts: [MetadataState: Int]) -> String {
+        MetadataState.allCases.map { state in
+            "\(state)=\(counts[state] ?? 0)"
+        }.joined(separator: " ")
+    }
+
+    private static func runSearchBenchmark(_ database: LibraryDatabase) async throws {
+        let queries: [(String, LibraryQuery)] = [
+            ("prompt", LibraryQuery(searchText: "bench")),
+            ("prompt2", LibraryQuery(searchText: "masterpiece")),
+            ("model", LibraryQuery(model: "model-0")),
+            ("seed", LibraryQuery(seed: 1_000)),
+            ("lora", LibraryQuery(loraName: "lora-1")),
+            ("rating4", LibraryQuery(minimumRating: 4)),
+            ("combined", LibraryQuery(
+                searchText: "bench",
+                model: "model-0",
+                minimumRating: 4
+            )),
+        ]
+
+        for (name, query) in queries {
+            let start = ContinuousClock.now
+            let items = try await database.fetchItems(query: query)
+            let duration = start.duration(to: .now)
+            let count = try await database.fetchCount(query: query)
+            print(String(
+                format: "search %@: items=%d count=%d query=%.1fms",
+                name,
+                items.count,
+                count,
+                milliseconds(duration)
+            ))
+        }
+
+        let start = ContinuousClock.now
+        let models = try await database.fetchModels()
+        print(String(
+            format: "search models: count=%d query=%.1fms",
+            models.count,
+            milliseconds(start.duration(to: .now))
+        ))
     }
 
     /// コレクション計測用に、ファイル実体を持たない画像行をDBへ直接入れる。
