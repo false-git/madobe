@@ -2,16 +2,25 @@ import AppKit
 import SwiftUI
 
 struct ThumbnailCell: View {
-    let url: URL
+    let item: LibraryItem
     let cellWidth: CGFloat
     let longEdge: ThumbnailSize
+    let isSourceAvailable: Bool
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onOpen: () -> Void
 
     @State private var image: NSImage?
     @State private var didFail = false
 
     private struct Request: Equatable {
-        let url: URL
+        let identity: String
         let longEdge: ThumbnailSize
+        let isSourceAvailable: Bool
+        let isMissing: Bool
+        let sourcePath: String?
+        let sourceSize: Int64?
+        let sourceMTime: Double?
     }
 
     var body: some View {
@@ -26,18 +35,41 @@ struct ThumbnailCell: View {
                     .scaledToFit()
                     .padding(2)
             } else if didFail {
-                Image(systemName: "photo.badge.exclamationmark")
-                    .font(.title3)
-                    .foregroundStyle(.tertiary)
+                statusPlaceholder
             } else {
                 ProgressView()
                     .controlSize(.small)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if let badge {
+                Image(systemName: badge.name)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .padding(3)
+                    .background(badge.color, in: Circle())
+                    .padding(4)
+            }
+        }
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.accentColor, lineWidth: 3)
+            }
+        }
         .frame(width: cellWidth, height: cellWidth)
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .contentShape(Rectangle())
-        .task(id: Request(url: url, longEdge: longEdge)) {
+        .onTapGesture(count: 2) {
+            onOpen()
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .task(id: request) {
+            image = nil
+            didFail = false
+
             let start = ContinuousClock.now
             let interval = PerformanceLog.signposter.beginInterval("thumbnail.load")
             defer {
@@ -45,20 +77,97 @@ struct ThumbnailCell: View {
                 if PerformanceLog.isEnabled {
                     let milliseconds = PerformanceLog.milliseconds(start.duration(to: .now))
                     PerformanceLog.logger.info(
-                        "thumbnail.load \(milliseconds, privacy: .public)ms \(url.lastPathComponent, privacy: .public)"
+                        "thumbnail.load \(milliseconds, privacy: .public)ms \(item.sha256.prefix(12), privacy: .public)"
                     )
                 }
             }
 
-            didFail = false
+            let sourceURL = isSourceAvailable
+                ? item.sourcePath.map { URL(fileURLWithPath: $0, isDirectory: false) }
+                : nil
 
-            guard let data = await ThumbnailStore.shared.thumbnailData(for: url, size: longEdge),
-                  let loaded = NSImage(data: data) else {
+            guard let data = await ThumbnailStore.shared.thumbnailData(
+                identity: item.sha256,
+                sourceURL: sourceURL,
+                sourcePath: item.sourcePath,
+                sourceSize: item.sourceSize,
+                sourceMTime: item.sourceMTime,
+                size: longEdge,
+                isSourceAvailable: isSourceAvailable
+            ), let loaded = NSImage(data: data) else {
                 didFail = true
                 return
             }
+
             image = loaded
         }
-        .help(url.lastPathComponent)
+        .help(helpText)
+    }
+
+    private var request: Request {
+        Request(
+            identity: item.sha256,
+            longEdge: longEdge,
+            isSourceAvailable: isSourceAvailable,
+            isMissing: item.isMissing,
+            sourcePath: item.sourcePath,
+            sourceSize: item.sourceSize,
+            sourceMTime: item.sourceMTime
+        )
+    }
+
+    private var statusPlaceholder: some View {
+        VStack(spacing: 4) {
+            Image(systemName: statusIcon)
+                .font(.title3)
+            if cellWidth >= 120 {
+                Text(statusLabel)
+                    .font(.caption2)
+            }
+        }
+        .foregroundStyle(.tertiary)
+    }
+
+    private var statusIcon: String {
+        if item.isMissing {
+            return "photo.badge.exclamationmark"
+        }
+        if !isSourceAvailable {
+            return "wifi.slash"
+        }
+        return "exclamationmark.triangle"
+    }
+
+    private var statusLabel: String {
+        if item.isMissing {
+            return "実体なし"
+        }
+        if !isSourceAvailable {
+            return "オフライン"
+        }
+        return "読み込み失敗"
+    }
+
+    private var badge: (name: String, color: Color)? {
+        if item.isMissing {
+            return ("xmark.circle.fill", .red)
+        }
+        if !isSourceAvailable {
+            return ("wifi.slash.circle.fill", .orange)
+        }
+        return nil
+    }
+
+    private var helpText: String {
+        var lines = [
+            item.sourcePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "実体なし",
+            "\(item.width) × \(item.height)",
+        ]
+        if item.isMissing {
+            lines.append("実体なし")
+        } else if !isSourceAvailable {
+            lines.append("オフライン")
+        }
+        return lines.joined(separator: "\n")
     }
 }

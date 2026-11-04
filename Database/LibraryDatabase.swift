@@ -413,6 +413,8 @@ final class LibraryDatabase: Sendable {
               f.id AS file_id,
               f.path AS file_path,
               f.folder_id AS folder_id,
+              f.size AS file_size,
+              f.mtime AS file_mtime,
               f.is_missing AS is_missing
             FROM images i
             LEFT JOIN image_files f ON f.id = (
@@ -507,6 +509,8 @@ final class LibraryDatabase: Sendable {
         let fileID: Int64? = row["file_id"]
         let filePath: String? = row["file_path"]
         let folderID: Int64? = row["folder_id"]
+        let fileSize: Int64? = row["file_size"]
+        let fileMTime: Double? = row["file_mtime"]
         let missingValue: Int? = row["is_missing"]
 
         return LibraryItem(
@@ -523,6 +527,8 @@ final class LibraryDatabase: Sendable {
             sourceFileID: fileID,
             sourcePath: filePath,
             sourceFolderID: folderID,
+            sourceSize: fileSize,
+            sourceMTime: fileMTime,
             isMissing: missingValue.map { $0 != 0 } ?? true
         )
     }

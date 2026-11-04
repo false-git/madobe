@@ -21,6 +21,9 @@ enum AppSettings {
     static let thumbnailCacheLimitBytes: Int64 = 2 * 1024 * 1024 * 1024
     /// サムネイルJPEGのメモリキャッシュ上限（表示用デコードの512MBとは別枠）
     static let thumbnailMemoryCacheLimitBytes = 128 * 1024 * 1024
+    /// サムネイルのディスク配置バージョン。M1は1、M2以降は2（内容ハッシュ＋v2）。
+    static let thumbnailCacheLayoutKey = "thumbnailCacheLayoutVersion"
+    static let thumbnailCacheLayoutVersion = 2
 
     /// SPEC §8.2: 表示用デコード画像のメモリキャッシュ上限（既定512MB）
     static let imageMemoryCacheLimitBytes = 512 * 1024 * 1024

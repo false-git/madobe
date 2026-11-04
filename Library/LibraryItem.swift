@@ -19,6 +19,8 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
     let sourceFileID: Int64?
     let sourcePath: String?
     let sourceFolderID: Int64?
+    let sourceSize: Int64?
+    let sourceMTime: Double?
 
     /// 正常な走査で存在しなかった（確認済みの消失）。
     /// フォルダ未到達による「未確認」はM2-4で実行時状態として別に持つ。
