@@ -18,6 +18,11 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     DEAD_CODE_STRIPPING: YES
 
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    exactVersion: 7.12.0
+
 targets:
   Madobe:
     type: application
@@ -33,12 +38,16 @@ targets:
       - path: Settings
         excludes: [".gitkeep"]
       - path: Scanner
+      - path: Library
       - path: Database
         excludes: [".gitkeep"]
       - path: Metadata
         excludes: [".gitkeep"]
       - path: Slideshow
         excludes: [".gitkeep"]
+    dependencies:
+      - package: GRDB
+        product: GRDB
     settings:
       base:
         PRODUCT_NAME: Madobe
@@ -51,6 +60,22 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_EMIT_LOC_STRINGS: YES
 
+  MadobeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Madobe
+      - package: GRDB
+        product: GRDB
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.wizard-limit.madobe.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Madobe.app/Contents/MacOS/Madobe"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   Madobe:
     build:
@@ -58,5 +83,9 @@ schemes:
         Madobe: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - MadobeTests
     archive:
       config: Release

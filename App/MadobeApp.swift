@@ -4,12 +4,14 @@ import SwiftUI
 struct MadobeApp: App {
     @State private var browser = BrowserState()
     @State private var viewer = ViewerState()
+    @State private var library = LibraryRuntime()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(browser)
                 .environment(viewer)
+                .environment(library)
         }
         .defaultSize(width: 1_200, height: 800)
         .commands {
