@@ -319,6 +319,11 @@ struct SidebarView: View {
 
     private func helpText(for folder: FolderRecord) -> String {
         var lines = [folder.path]
+        lines.append(
+            FolderWatcher.isLocalPath(folder.path)
+                ? "自動更新: ローカルフォルダを監視"
+                : "自動更新: 手動再スキャン"
+        )
         if let error = folder.lastScanError {
             lines.append(error)
         }

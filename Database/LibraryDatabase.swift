@@ -190,7 +190,76 @@ final class LibraryDatabase: Sendable {
         }
     }
 
+    /// 指定ディレクトリ配下の既存ファイル行。サブディレクトリ走査用。
+    func fetchFiles(folderID: Int64, underPath path: String) async throws -> [ExistingFileRecord] {
+        let prefix = PathNormalizer.path(path)
+        let lower = prefix + "/"
+        let upper = prefix + "0"
+
+        return try await pool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, image_id, path, size, mtime, is_missing
+                    FROM image_files
+                    WHERE folder_id = ?
+                      AND path >= ?
+                      AND path < ?
+                    """,
+                arguments: [folderID, lower, upper]
+            )
+            return rows.map(Self.makeExistingFileRecord)
+        }
+    }
+
+    /// パス一致の既存ファイル行。個別ファイル走査用。
+    func fetchFiles(folderID: Int64, paths: [String]) async throws -> [ExistingFileRecord] {
+        guard !paths.isEmpty else { return [] }
+        let normalized = Array(Set(paths.map(PathNormalizer.path)))
+
+        return try await pool.read { db in
+            var result: [ExistingFileRecord] = []
+            var index = 0
+            while index < normalized.count {
+                let end = min(index + 500, normalized.count)
+                let chunk = Array(normalized[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count)
+                    .joined(separator: ",")
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT id, image_id, path, size, mtime, is_missing
+                        FROM image_files
+                        WHERE folder_id = ?
+                          AND path IN (\(placeholders))
+                        """,
+                    arguments: StatementArguments([folderID] + chunk)
+                )
+                result.append(contentsOf: rows.map(Self.makeExistingFileRecord))
+                index = end
+            }
+            return result
+        }
+    }
+
     /// 1バッチ分の差分結果を適用する。
+    private static func makeExistingFileRecord(_ row: Row) -> ExistingFileRecord {
+        let fileID: Int64 = row["id"]
+        let imageID: Int64 = row["image_id"]
+        let path: String = row["path"]
+        let size: Int64 = row["size"]
+        let mtime: Double = row["mtime"]
+        let isMissingValue: Int = row["is_missing"]
+        return ExistingFileRecord(
+            fileID: fileID,
+            imageID: imageID,
+            path: path,
+            size: size,
+            mtime: mtime,
+            isMissing: isMissingValue != 0
+        )
+    }
+
     @discardableResult
     func applyScanBatch(
         _ actions: [ScanFileAction],
@@ -269,6 +338,53 @@ final class LibraryDatabase: Sendable {
             }
 
             return changed
+        }
+    }
+
+    /// 明示的に削除されたパスをmissingにする。
+    func markPathsMissing(_ paths: [String]) async throws -> Int {
+        guard !paths.isEmpty else { return 0 }
+        let normalized = Array(Set(paths.map(PathNormalizer.path)))
+
+        return try await pool.write { db in
+            var changed = 0
+            var index = 0
+            while index < normalized.count {
+                let end = min(index + 500, normalized.count)
+                let chunk = Array(normalized[index..<end])
+                let placeholders = Array(repeating: "?", count: chunk.count)
+                    .joined(separator: ",")
+                try db.execute(
+                    sql: """
+                        UPDATE image_files
+                        SET is_missing = 1
+                        WHERE path IN (\(placeholders)) AND is_missing = 0
+                        """,
+                    arguments: StatementArguments(chunk)
+                )
+                changed += db.changesCount
+                index = end
+            }
+            return changed
+        }
+    }
+
+    /// 明示的に削除されたディレクトリ配下をmissingにする。
+    func markUnderPathMissing(_ path: String) async throws -> Int {
+        let prefix = PathNormalizer.path(path)
+        let lower = prefix + "/"
+        let upper = prefix + "0"
+
+        return try await pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE image_files
+                    SET is_missing = 1
+                    WHERE path >= ? AND path < ? AND is_missing = 0
+                    """,
+                arguments: [lower, upper]
+            )
+            return db.changesCount
         }
     }
 

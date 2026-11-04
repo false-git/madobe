@@ -50,6 +50,9 @@ final class LibraryStore {
     private(set) var lastScanSummary: ScanSummary?
     private(set) var isScanning = false
     private(set) var metadataBackfill: MetadataBackfillCoordinator?
+    private var folderWatcher: FolderWatcher?
+    private var watchScheduler: FolderWatchScheduler?
+    private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
 
     private var scanTask: Task<Void, Never>?
     private var queuedFolders: [FolderRecord] = []
@@ -100,6 +103,20 @@ final class LibraryStore {
             self.database = database
             self.service = LibraryService(database: database)
             self.metadataBackfill = MetadataBackfillCoordinator(database: database)
+
+            let scheduler = FolderWatchScheduler { [weak self] folderID, changeSet in
+                self?.applyFolderChanges(folderID: folderID, changeSet: changeSet)
+            }
+            let watcher = FolderWatcher()
+            watcher.onEvents = { [weak scheduler] folderID, folderPath, events in
+                scheduler?.noteEvents(
+                    folderID: folderID,
+                    folderPath: folderPath,
+                    events: events
+                )
+            }
+            self.watchScheduler = scheduler
+            self.folderWatcher = watcher
             if PerformanceLog.isEnabled {
                 let milliseconds = PerformanceLog.milliseconds(start.duration(to: .now))
                 PerformanceLog.logger.info("library.open \(milliseconds, privacy: .public)ms")
@@ -127,6 +144,7 @@ final class LibraryStore {
         await reloadItems()
         await refreshCounts()
         startMetadataBackfill()
+        refreshFolderWatchers()
     }
 
     // MARK: - Items and folders
@@ -994,6 +1012,7 @@ final class LibraryStore {
 
         unreachableFolderIDs = unreachable
         metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        refreshFolderWatchers()
     }
 
     // MARK: - Folder registration
@@ -1041,6 +1060,7 @@ final class LibraryStore {
         }
 
         await refreshFolders()
+        refreshFolderWatchers()
 
         if let first = added.first, let id = first.id {
             filter = .folder(id)
@@ -1070,10 +1090,164 @@ final class LibraryStore {
             unreachableFolderIDs.remove(id)
             await refreshFolders()
             metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+            refreshFolderWatchers()
             await reloadItems()
             await refreshCounts()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Automatic folder watching
+
+    private func refreshFolderWatchers() {
+        guard let folderWatcher else { return }
+        let reachable = folders.filter { folder in
+            guard let id = folder.id else { return false }
+            return !unreachableFolderIDs.contains(id)
+        }
+        folderWatcher.update(folders: reachable)
+    }
+
+    private func applyFolderChanges(
+        folderID: Int64,
+        changeSet: FolderChangeSet
+    ) {
+        guard let folder = folders.first(where: { $0.id == folderID }) else { return }
+        guard !unreachableFolderIDs.contains(folderID) else { return }
+
+        if isScanning {
+            queuedFolderChanges[folderID, default: FolderChangeSet()].merge(changeSet)
+            return
+        }
+        startAutoScan(folder: folder, changeSet: changeSet)
+    }
+
+    private func startAutoScan(
+        folder: FolderRecord,
+        changeSet: FolderChangeSet
+    ) {
+        guard let database else { return }
+        guard !changeSet.isEmpty else { return }
+
+        if isScanning {
+            queuedFolderChanges[folder.id ?? -1, default: FolderChangeSet()].merge(changeSet)
+            return
+        }
+
+        isScanning = true
+        scanProgress = nil
+        lastScanSummary = nil
+        errorMessage = nil
+        metadataBackfill?.pause()
+
+        scanTask = Task { [weak self] in
+            await self?.performAutoScan(
+                folder: folder,
+                changeSet: changeSet,
+                database: database
+            )
+        }
+    }
+
+    private func performAutoScan(
+        folder: FolderRecord,
+        changeSet: FolderChangeSet,
+        database: LibraryDatabase
+    ) async {
+        let interval = PerformanceLog.signposter.beginInterval("scan.auto")
+        let startedAt = ContinuousClock.now
+        defer {
+            PerformanceLog.signposter.endInterval("scan.auto", interval)
+            if PerformanceLog.isEnabled {
+                let milliseconds = PerformanceLog.milliseconds(
+                    startedAt.duration(to: .now)
+                )
+                PerformanceLog.logger.info(
+                    "scan.auto \(milliseconds, privacy: .public)ms folder=\(folder.id ?? -1, privacy: .public) files=\(changeSet.files.count, privacy: .public) dirs=\(changeSet.directories.count, privacy: .public) full=\(changeSet.requiresFullScan, privacy: .public)"
+                )
+            }
+        }
+
+        let missingFiles = changeSet.missingFiles.filter {
+            !FileManager.default.fileExists(atPath: $0)
+        }
+        if !missingFiles.isEmpty {
+            _ = try? await database.markPathsMissing(Array(missingFiles))
+        }
+        for directory in changeSet.missingDirectories
+        where !FileManager.default.fileExists(atPath: directory) {
+            _ = try? await database.markUnderPathMissing(directory)
+        }
+
+        var scopes: [ScanScope] = []
+        if changeSet.requiresFullScan {
+            scopes = [.folder(folder.path)]
+        } else {
+            if !changeSet.files.isEmpty {
+                scopes.append(.files(Array(changeSet.files)))
+            }
+            for directory in changeSet.directories
+            where FileManager.default.fileExists(atPath: directory) {
+                scopes.append(.directory(directory))
+            }
+        }
+
+        var scanErrors: [String] = []
+        for scope in scopes {
+            if Task.isCancelled { break }
+            let coordinator = ScanCoordinator(
+                database: database,
+                walker: FolderWalker(strategy: ScanSettings.walkerStrategy)
+            )
+
+            do {
+                for try await event in coordinator.scan(folder: folder, scope: scope) {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .progress(let progress):
+                        scanProgress = progress
+                        await reloadItemsIfNeeded()
+                    case .completed(let summary):
+                        lastScanSummary = summary
+                    }
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                scanErrors.append("\(folder.label ?? folder.path): \(error.localizedDescription)")
+            }
+        }
+
+        if !scanErrors.isEmpty {
+            errorMessage = scanErrors.joined(separator: "\n")
+        }
+
+        await refreshFolders()
+        await refreshReachability()
+        await reloadItemsIfNeeded(force: true)
+        await refreshTags()
+        await refreshCounts()
+        refreshFolderWatchers()
+
+        isScanning = false
+        scanProgress = nil
+        scanTask = nil
+        metadataBackfill?.updateReachableFolders(reachableFolderIDs)
+        metadataBackfill?.resume()
+        metadataBackfill?.start()
+
+        if !queuedFolders.isEmpty {
+            let queued = queuedFolders
+            queuedFolders = []
+            startScan(folders: queued)
+        } else if !queuedFolderChanges.isEmpty {
+            let queued = queuedFolderChanges
+            queuedFolderChanges.removeAll()
+            if let first = queued.first,
+               let folder = folders.first(where: { $0.id == first.key }) {
+                startAutoScan(folder: folder, changeSet: first.value)
+            }
         }
     }
 
@@ -1090,6 +1264,7 @@ final class LibraryStore {
 
     func cancelScan() {
         queuedFolders.removeAll()
+        queuedFolderChanges.removeAll()
         scanTask?.cancel()
     }
 
@@ -1205,6 +1380,13 @@ final class LibraryStore {
             queuedFolders = []
             if !queued.isEmpty {
                 startScan(folders: queued)
+            }
+        } else if !queuedFolderChanges.isEmpty {
+            let queued = queuedFolderChanges
+            queuedFolderChanges.removeAll()
+            if let first = queued.first,
+               let folder = folders.first(where: { $0.id == first.key }) {
+                startAutoScan(folder: folder, changeSet: first.value)
             }
         }
     }
