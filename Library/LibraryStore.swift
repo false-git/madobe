@@ -115,12 +115,22 @@ final class LibraryStore {
 
     // MARK: - Items and folders
 
+    /// Listのselectionバインディングから呼ばれる。selectionが戻らないよう、
+    /// フィルタだけは同期的に更新し、DBの再読込をバックグラウンドで行う。
     func selectFilter(_ newFilter: LibraryFilter) {
-        Task { await applyFilter(newFilter) }
+        guard filter != newFilter else { return }
+        applyFilterState(newFilter)
+        Task { await reloadItems() }
     }
 
+    /// スライドショーのコレクション遷移など、読み込み完了を待ちたい場合に使う。
     func applyFilter(_ newFilter: LibraryFilter) async {
         guard filter != newFilter else { return }
+        applyFilterState(newFilter)
+        await reloadItems()
+    }
+
+    private func applyFilterState(_ newFilter: LibraryFilter) {
         filter = newFilter
         selection = .empty
 
@@ -129,8 +139,6 @@ final class LibraryStore {
         } else {
             sortOrder = librarySortOrder
         }
-
-        await reloadItems()
     }
 
     /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
@@ -168,7 +176,19 @@ final class LibraryStore {
         return [.fileName, .addedAt, .fileDate, .rating, .random]
     }
 
-    func setSortOrder(_ order: LibrarySortOrder) async {
+    /// Pickerのselectionバインディングから呼ばれる。選択値が戻らないよう同期更新する。
+    func setSortOrder(_ order: LibrarySortOrder) {
+        guard applySortOrderState(order) else { return }
+        Task { await reloadItems() }
+    }
+
+    /// 読み込み完了を待ちたい場合に使う。
+    func applySortOrder(_ order: LibrarySortOrder) async {
+        guard applySortOrderState(order) else { return }
+        await reloadItems()
+    }
+
+    private func applySortOrderState(_ order: LibrarySortOrder) -> Bool {
         var effective = order
         if order == .manual, !isCollectionFilter {
             effective = .fileName
@@ -182,9 +202,9 @@ final class LibraryStore {
             defaults.set(effective.rawValue, forKey: AppSettings.librarySortOrderKey)
         }
 
-        guard sortOrder != effective else { return }
+        guard sortOrder != effective else { return false }
         sortOrder = effective
-        await reloadItems()
+        return true
     }
 
     private var isCollectionFilter: Bool {

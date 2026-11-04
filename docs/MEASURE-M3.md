@@ -147,7 +147,7 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m3-migrate-cache \
 
 ## 7. テスト
 
-`xcodebuild test` で91件が成功した。
+`xcodebuild test` で92件が成功した。
 
 - マイグレーションv2、バックアップ、バックフィル、保持世代
 - コレクションのCRUD、追加順、重複スキップ、移動、削除、件数

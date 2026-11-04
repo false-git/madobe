@@ -5,6 +5,22 @@ import Testing
 
 @Suite("Library store")
 struct LibraryStoreTests {
+    @Test("selection bindings update synchronously")
+    @MainActor
+    func selectionBindingsAreSynchronous() throws {
+        let suiteName = "madobe-selection-sync-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = LibraryStore(databaseURL: nil, defaults: defaults)
+
+        store.selectFilter(.favorites)
+        #expect(store.filter == .favorites)
+
+        store.setSortOrder(.rating)
+        #expect(store.sortOrder == .rating)
+    }
+
     @Test("opens a database and loads registered folders")
     @MainActor
     func opensDatabaseAndLoadsFolders() async throws {

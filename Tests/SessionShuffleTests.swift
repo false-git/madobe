@@ -79,7 +79,7 @@ struct SortPersistenceTests {
         await store.start()
         #expect(store.sortOrder == .fileName)
 
-        await store.setSortOrder(.rating)
+        await store.applySortOrder(.rating)
         #expect(store.sortOrder == .rating)
         #expect(store.items.map(\.imageID) == [imageIDs[2], imageIDs[1], imageIDs[0]])
         #expect(defaults.string(forKey: AppSettings.librarySortOrderKey) == "rating")
@@ -91,7 +91,7 @@ struct SortPersistenceTests {
         store.sortOrder = .manual
         await store.reloadItems()
 
-        await store.setSortOrder(.fileDate)
+        await store.applySortOrder(.fileDate)
         #expect(defaults.dictionary(forKey: AppSettings.collectionSortOrdersKey) != nil)
 
         await store.applyFilter(.all)
@@ -140,7 +140,7 @@ struct SortPersistenceTests {
 
         let store = LibraryStore(databaseURL: databaseURL, defaults: defaults)
         await store.start()
-        await store.setSortOrder(.random)
+        await store.applySortOrder(.random)
         let first = store.items.map(\.imageID)
 
         await store.reloadItems()

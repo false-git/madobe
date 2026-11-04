@@ -11,8 +11,10 @@ struct SortMenu: View {
                 selection: Binding(
                     get: { library.sortOrder },
                     set: { order in
-                        slideshow.stop()
-                        Task { await library.setSortOrder(order) }
+                        if slideshow.isActive {
+                            slideshow.stop()
+                        }
+                        library.setSortOrder(order)
                     }
                 )
             ) {

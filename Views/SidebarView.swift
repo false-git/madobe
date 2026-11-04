@@ -14,7 +14,9 @@ struct SidebarView: View {
             get: { library.filter },
             set: { value in
                 if let value {
-                    slideshow.stop()
+                    if slideshow.isActive {
+                        slideshow.stop()
+                    }
                     library.selectFilter(value)
                 }
             }
