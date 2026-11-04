@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 @MainActor
 @Observable
@@ -21,6 +22,8 @@ final class SlideshowController {
     @ObservationIgnored private var isPlayable: @MainActor (Int64) -> Bool = { _ in true }
     @ObservationIgnored private var onShow: @MainActor (Int64) -> Void = { _ in }
     @ObservationIgnored private var onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)?
+    @ObservationIgnored private var displayStart: ContinuousClock.Instant?
+    @ObservationIgnored private var displayInterval: OSSignpostIntervalState?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -74,6 +77,7 @@ final class SlideshowController {
         currentIndex = playable
         isPlaying = true
         isPaused = false
+        beginDisplayMeasurement()
         onShow(sequence[playable])
     }
 
@@ -92,6 +96,7 @@ final class SlideshowController {
     }
 
     func stop(message: String? = nil) {
+        finishDisplayMeasurement()
         stopTimer()
         isPlaying = false
         isPaused = false
@@ -108,6 +113,7 @@ final class SlideshowController {
         guard isPlaying, !isPaused, !isTransitioning else { return }
         guard let index = sequence.firstIndex(of: imageID) else { return }
         currentIndex = index
+        finishDisplayMeasurement()
         scheduleTimer()
     }
 
@@ -116,6 +122,7 @@ final class SlideshowController {
         guard isPlaying, !isPaused else { return }
         guard imageID == currentImageID else { return }
         guard failedIDs.insert(imageID).inserted else { return }
+        finishDisplayMeasurement()
         await advanceAutomatically()
     }
 
@@ -185,6 +192,9 @@ final class SlideshowController {
     private func advanceAutomatically() async {
         guard isPlaying, !isPaused, !isTransitioning else { return }
 
+        let tick = PerformanceLog.signposter.beginInterval("slideshow.tick")
+        defer { PerformanceLog.signposter.endInterval("slideshow.tick", tick) }
+
         let candidates = SlideshowEngine.nextIndices(
             after: currentIndex,
             count: sequence.count,
@@ -207,6 +217,9 @@ final class SlideshowController {
     }
 
     private func transitionToNextCollection() async {
+        let transition = PerformanceLog.signposter.beginInterval("slideshow.transition")
+        defer { PerformanceLog.signposter.endInterval("slideshow.transition", transition) }
+
         // コレクション以外の一覧や次が無い場合は、現在の順序を先頭から繰り返す。
         guard let onNextCollection else {
             restartFromStart()
@@ -253,6 +266,7 @@ final class SlideshowController {
             scheduleTimer()
         } else {
             currentIndex = index
+            beginDisplayMeasurement()
             onShow(sequence[index])
         }
     }
@@ -264,6 +278,25 @@ final class SlideshowController {
             return shuffle.shuffled(imageIDs)
         }
         return imageIDs
+    }
+
+    private func beginDisplayMeasurement() {
+        finishDisplayMeasurement()
+        displayStart = .now
+        displayInterval = PerformanceLog.signposter.beginInterval("slideshow.display")
+    }
+
+    private func finishDisplayMeasurement() {
+        if let displayStart, PerformanceLog.isEnabled {
+            let milliseconds = PerformanceLog.milliseconds(displayStart.duration(to: .now))
+            PerformanceLog.logger.info("slideshow.display \(milliseconds, privacy: .public)ms")
+        }
+        displayStart = nil
+
+        if let displayInterval {
+            PerformanceLog.signposter.endInterval("slideshow.display", displayInterval)
+            self.displayInterval = nil
+        }
     }
 
     private func canPlay(_ imageID: Int64) -> Bool {

@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 // M2のスキャン性能確認用CLI。アプリ本体と同じ Database / Scanner 実装を使う。
 //
@@ -21,6 +22,8 @@ struct LibraryBenchmark {
         var collectionCount = 0
         var collectionSize = 0
         var seedImageCount = 0
+        var createV1Schema = false
+        var migrateOnly = false
     }
 
     static func main() async {
@@ -72,8 +75,30 @@ struct LibraryBenchmark {
             exit(1)
         }
 
+        if options.createV1Schema {
+            do {
+                try createV1Database(seedImageCount: options.seedImageCount)
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
+        }
+
         do {
+            let openStart = ContinuousClock.now
             let database = try LibraryDatabase(url: DatabaseLocation.databaseURL)
+            let openDuration = openStart.duration(to: .now)
+            print(String(
+                format: "db open: %.1fms (includes backup and migration)",
+                milliseconds(openDuration)
+            ))
+
+            if options.migrateOnly {
+                try database.pool.close()
+                return
+            }
+
             var knownFolders = try await database.fetchFolders()
             var allNewFileIDs: [Int64] = []
 
@@ -224,10 +249,16 @@ struct LibraryBenchmark {
                 index += 1
                 guard index < CommandLine.arguments.count,
                       let value = Int(CommandLine.arguments[index]),
-                      value > 0 else {
+                      value >= 0 else {
                     throw BenchmarkError.missingValue("--seed-images")
                 }
                 options.seedImageCount = value
+
+            case "--create-v1":
+                options.createV1Schema = true
+
+            case "--migrate-only":
+                options.migrateOnly = true
 
             case "--help", "-h":
                 printUsage()
@@ -240,14 +271,14 @@ struct LibraryBenchmark {
             index += 1
         }
 
-        guard !options.folders.isEmpty else {
+        guard !options.folders.isEmpty || options.createV1Schema || options.migrateOnly else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--create-v1] [--migrate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -277,6 +308,65 @@ struct LibraryBenchmark {
             let count = try await database.fetchCount(filter: entry.filter)
             print("filter \(entry.name): items=\(items.count) count=\(count) query=\(String(format: "%.1f", elapsed))ms")
         }
+    }
+
+    /// M3の移行計測用に、v1スキーマのDBと合成画像行を作る。
+    private static func createV1Database(seedImageCount: Int) throws {
+        let databaseURL = DatabaseLocation.databaseURL
+        let dataRoot = DatabaseLocation.dataRootURL
+        try FileManager.default.createDirectory(
+            at: dataRoot,
+            withIntermediateDirectories: true
+        )
+
+        for suffix in ["", "-wal", "-shm"] {
+            let url = URL(fileURLWithPath: databaseURL.path + suffix)
+            try? FileManager.default.removeItem(at: url)
+        }
+        let backupDirectory = dataRoot.appending(
+            path: DatabaseBackup.directoryName,
+            directoryHint: .isDirectory
+        )
+        try? FileManager.default.removeItem(at: backupDirectory)
+
+        let queue = try DatabaseQueue(path: databaseURL.path)
+        try Migrations.v1OnlyMigrator.migrate(queue)
+
+        try queue.write { db in
+            try db.execute(
+                sql: "INSERT INTO folders (path, added_at) VALUES (?, ?)",
+                arguments: ["/tmp/madobe-bench-v1", ISO8601Timestamp.now()]
+            )
+            let folderID = db.lastInsertedRowID
+
+            let imageStatement = try db.makeStatement(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, 10, 10, 'png', 0, 0, ?, 0)
+                """)
+            let fileStatement = try db.makeStatement(sql: """
+                INSERT INTO image_files
+                  (image_id, path, folder_id, file_name, size, mtime, is_missing, sort_key)
+                VALUES (?, ?, ?, ?, 100, ?, 0, ?)
+                """)
+            let addedAt = ISO8601Timestamp.now()
+
+            for index in 0..<seedImageCount {
+                try imageStatement.execute(
+                    arguments: ["bench-v1-\(index)", addedAt]
+                )
+                let imageID = db.lastInsertedRowID
+                let fileName = String(format: "img%05d.png", index)
+                let path = "/tmp/madobe-bench-v1/\(fileName)"
+                try fileStatement.execute(arguments: [
+                    imageID, path, folderID, fileName,
+                    Double(index), SortKey.make(from: path),
+                ])
+            }
+        }
+        try queue.close()
+
+        print("created v1 database: images=\(seedImageCount) path=\(databaseURL.path)")
     }
 
     /// コレクション計測用に、ファイル実体を持たない画像行をDBへ直接入れる。
