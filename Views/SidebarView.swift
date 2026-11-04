@@ -34,7 +34,7 @@ struct SidebarView: View {
                 ForEach(library.folders) { folder in
                     if let id = folder.id {
                         folderRow(folder, id: id)
-                            .tag(LibraryFilter.folder(id) as LibraryFilter?)
+                            .tag(LibraryFilter.folder(id))
                     }
                 }
             }
@@ -43,7 +43,7 @@ struct SidebarView: View {
                 ForEach(library.collections) { collection in
                     if let id = collection.id {
                         collectionRow(collection, id: id)
-                            .tag(LibraryFilter.collection(id) as LibraryFilter?)
+                            .tag(LibraryFilter.collection(id))
                     }
                 }
             } header: {
@@ -145,7 +145,9 @@ struct SidebarView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .tag(filter as LibraryFilter?)
+        // List(selection:)のSelectionValueはLibraryFilter（非Optional）。
+        // Optionalでタグ付けするとクリックがselectionに反映されない。
+        .tag(filter)
     }
 
     private func folderRow(_ folder: FolderRecord, id: Int64) -> some View {
