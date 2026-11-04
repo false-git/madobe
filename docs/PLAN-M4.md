@@ -1153,4 +1153,7 @@ log stream --style compact \
 2026-11-04：M4-5完了。`FolderWatcher`（ローカルボリューム判定、SMB除外）、`FolderWatchScheduler`（2秒デバウンス、10秒上限、全体走査30秒間隔と待機中の変更保持）、`FolderWatchClassifier`、`ScanScope`（フォルダ全体／サブディレクトリ／個別ファイル）、`ScanCoordinator` の部分走査、パス指定の取得とmissing更新、`LibraryStore` の自動走査キュー、サイドバーの自動更新表示を追加。`scan.auto` のsignpostとログも追加。`xcodebuild test` で146件成功。実FSEventsでのローカルフォルダ監視、NASが監視対象外であること、GUIの自動反映は未確認。pushはユーザー確認待ち。
 
 - [x] M4-5 FSEvents自動差分スキャン（ローカルフォルダ）
-- [ ] M4-6 受け入れ計測・仕上げ
+
+2026-11-04：M4-6完了。`docs/MEASURE-M4.md` にパーサ、v2→v3移行、21,622件バックフィル、検索・絞り込み、M3フィルタ回帰、FSEventsの単体計測、受け入れ判定と未確認項目を記録。21,622件の実PNGバックフィルは1,144.9ms、v3移行はバックアップ込み41.4ms、検索は最大79.3ms、M3「すべて」は79.6ms。実FSEvents、実NAS、GUI最終通し、メモリ、ビューア送り、10,000枚グリッド、スライドショー間隔は未確認として残した。`xcodebuild test` で146件成功。pushはユーザー確認待ち。
+
+- [x] M4-6 受け入れ計測・仕上げ

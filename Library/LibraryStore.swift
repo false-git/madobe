@@ -1115,6 +1115,12 @@ final class LibraryStore {
     ) {
         guard let folder = folders.first(where: { $0.id == folderID }) else { return }
         guard !unreachableFolderIDs.contains(folderID) else { return }
+        PerformanceLog.signposter.emitEvent("scan.fsevents")
+        if PerformanceLog.isEnabled {
+            PerformanceLog.logger.info(
+                "scan.fsevents folder=\(folderID, privacy: .public) files=\(changeSet.files.count, privacy: .public) dirs=\(changeSet.directories.count, privacy: .public) full=\(changeSet.requiresFullScan, privacy: .public)"
+            )
+        }
 
         if isScanning {
             queuedFolderChanges[folderID, default: FolderChangeSet()].merge(changeSet)
