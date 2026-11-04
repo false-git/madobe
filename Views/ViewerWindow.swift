@@ -15,6 +15,10 @@ struct ViewerWindow: View {
     @State private var isFullScreen = false
     @State private var modeBeforeFullScreen: ImageDisplayMode?
     @State private var showsOverlayBeforeFullScreen: Bool?
+    @State private var showsTagEditor = false
+    @State private var viewTask: Task<Void, Never>?
+    @State private var pendingViewImageID: Int64?
+    @State private var recordedImageID: Int64?
 
     private var currentIndex: Int? {
         guard let currentImageID = viewer.currentImageID else { return nil }
@@ -87,10 +91,38 @@ struct ViewerWindow: View {
         }
         .frame(minWidth: 480, minHeight: 320)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showsTagEditor) {
+            if let item = currentItem {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("タグ")
+                            .font(.headline)
+                        Spacer()
+                        Button("閉じる") {
+                            showsTagEditor = false
+                        }
+                    }
+
+                    TagEditorView(
+                        imageID: item.imageID,
+                        focusTrigger: 0,
+                        autoFocus: true
+                    )
+                }
+                .padding(16)
+                .frame(width: 340)
+            }
+        }
         .onAppear {
             if viewer.currentImageID == nil {
                 viewer.currentImageID = library.items.first?.id
             }
+        }
+        .onChange(of: viewer.currentImageID) { _, _ in
+            viewTask?.cancel()
+            viewTask = nil
+            pendingViewImageID = nil
+            recordedImageID = nil
         }
         .onChange(of: library.items) { _, items in
             guard !items.isEmpty else {
@@ -122,6 +154,10 @@ struct ViewerWindow: View {
             }
         }
         .onDisappear {
+            viewTask?.cancel()
+            viewTask = nil
+            pendingViewImageID = nil
+            recordedImageID = nil
             finishNavigationMeasurement(item: nil)
         }
     }
@@ -186,6 +222,25 @@ struct ViewerWindow: View {
                 Text("\(currentIndex + 1) / \(library.items.count)")
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.8))
+            }
+
+            if let item = currentItem {
+                HStack(spacing: 2) {
+                    ForEach(1...5, id: \.self) { star in
+                        Image(systemName: star <= item.rating ? "star.fill" : "star")
+                            .foregroundStyle(
+                                star <= item.rating
+                                    ? Color.yellow
+                                    : Color.white.opacity(0.35)
+                            )
+                    }
+                    if item.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .foregroundStyle(Color.pink)
+                            .padding(.leading, 4)
+                    }
+                }
+                .font(.caption)
             }
 
             Spacer()
@@ -280,9 +335,28 @@ struct ViewerWindow: View {
         }
         isLoading = false
 
+        scheduleViewRecording(for: item)
         finishNavigationMeasurement(item: item)
 
         await prefetch(around: request)
+    }
+
+    private func scheduleViewRecording(for item: LibraryItem) {
+        guard image != nil,
+              recordedImageID != item.imageID,
+              pendingViewImageID != item.imageID else {
+            return
+        }
+
+        pendingViewImageID = item.imageID
+        let imageID = item.imageID
+
+        viewTask = library.scheduleViewRecording(imageID: imageID) { recordedID in
+            if pendingViewImageID == recordedID {
+                pendingViewImageID = nil
+            }
+            recordedImageID = recordedID
+        }
     }
 
     private func prefetch(around request: LoadRequest) async {
@@ -378,9 +452,22 @@ struct ViewerWindow: View {
         case "i":
             viewer.showsOverlay.toggle()
             return true
-        case "f", "0", "1", "2", "3", "4", "5":
-            // お気に入り・★はM2-5。M2-4ではキーだけ消費する。
+        case "f":
+            if let item = currentItem {
+                Task { await library.toggleFavorite(for: item.imageID) }
+            }
             return true
+        case "0", "1", "2", "3", "4", "5":
+            if let item = currentItem, let rating = Int(characters) {
+                Task { await library.setRating(rating, for: item.imageID) }
+            }
+            return true
+        case "t":
+            if currentItem != nil {
+                showsTagEditor = true
+                return true
+            }
+            return false
         default:
             return false
         }

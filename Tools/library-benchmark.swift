@@ -16,6 +16,7 @@ struct LibraryBenchmark {
         var walker: WalkStrategy = ScanSettings.walkerStrategy
         var concurrency: Int?
         var allowsMassMissing = false
+        var benchmarkFilters = false
     }
 
     static func main() async {
@@ -90,6 +91,10 @@ struct LibraryBenchmark {
                 }
             }
 
+            if options.benchmarkFilters {
+                try await runFilterBenchmark(database)
+            }
+
             try database.pool.close()
         } catch {
             print("error: \(error)")
@@ -141,6 +146,9 @@ struct LibraryBenchmark {
             case "--force-missing":
                 options.allowsMassMissing = true
 
+            case "--filters":
+                options.benchmarkFilters = true
+
             case "--help", "-h":
                 printUsage()
                 exit(0)
@@ -159,8 +167,36 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
+    }
+
+    private static func runFilterBenchmark(_ database: LibraryDatabase) async throws {
+        let folders = try await database.fetchFolders()
+        let tags = try await database.fetchTags()
+
+        var filters: [(name: String, filter: LibraryFilter)] = [
+            ("all", .all),
+            ("favorites", .favorites),
+            ("rating4", .ratingAtLeast(4)),
+            ("recentlyAdded", .recentlyAdded),
+            ("recentlyViewed", .recentlyViewed),
+            ("missing", .missing),
+        ]
+        if let id = folders.first?.id {
+            filters.append(("folder", .folder(id)))
+        }
+        if let id = tags.first?.id {
+            filters.append(("tag", .tag(id)))
+        }
+
+        for entry in filters {
+            let start = ContinuousClock.now
+            let items = try await database.fetchItems(filter: entry.filter)
+            let elapsed = milliseconds(start.duration(to: .now))
+            let count = try await database.fetchCount(filter: entry.filter)
+            print("filter \(entry.name): items=\(items.count) count=\(count) query=\(String(format: "%.1f", elapsed))ms")
+        }
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {

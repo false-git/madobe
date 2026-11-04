@@ -84,6 +84,70 @@ final class LibraryDatabase: Sendable {
         }
     }
 
+    func fetchTags(forImageID imageID: Int64) async throws -> [TagRecord] {
+        try await pool.read { db in
+            try TagRecord.fetchAll(
+                db,
+                sql: """
+                    SELECT t.*
+                    FROM tags t
+                    JOIN image_tags it ON it.tag_id = t.id
+                    WHERE it.image_id = ?
+                    ORDER BY t.name
+                    """,
+                arguments: [imageID]
+            )
+        }
+    }
+
+    func attachTag(imageID: Int64, tagID: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES (?, ?)",
+                arguments: [imageID, tagID]
+            )
+        }
+    }
+
+    func detachTag(imageID: Int64, tagID: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "DELETE FROM image_tags WHERE image_id = ? AND tag_id = ?",
+                arguments: [imageID, tagID]
+            )
+        }
+    }
+
+    // MARK: - Ratings and history
+
+    func setRating(imageID: Int64, rating: Int) async throws {
+        let clamped = min(max(rating, 0), 5)
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET rating = ? WHERE id = ?",
+                arguments: [clamped, imageID]
+            )
+        }
+    }
+
+    func setFavorite(imageID: Int64, isFavorite: Bool) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET is_favorite = ? WHERE id = ?",
+                arguments: [isFavorite, imageID]
+            )
+        }
+    }
+
+    func markViewed(imageID: Int64, at timestamp: String = ISO8601Timestamp.now()) async throws {
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE images SET last_viewed_at = ?, view_count = view_count + 1 WHERE id = ?",
+                arguments: [timestamp, imageID]
+            )
+        }
+    }
+
     // MARK: - Scanning
 
     /// 登録フォルダ内の既存ファイル行。差分判定の高速パスに使う。

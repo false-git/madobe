@@ -32,7 +32,31 @@ actor LibraryService {
         try await database.fetchTags()
     }
 
+    func fetchTags(forImageID imageID: Int64) async throws -> [TagRecord] {
+        try await database.fetchTags(forImageID: imageID)
+    }
+
     func addTag(name: String) async throws -> TagRecord {
         try await database.addTag(name: name)
+    }
+
+    func attachTag(imageID: Int64, tagID: Int64) async throws {
+        try await database.attachTag(imageID: imageID, tagID: tagID)
+    }
+
+    func detachTag(imageID: Int64, tagID: Int64) async throws {
+        try await database.detachTag(imageID: imageID, tagID: tagID)
+    }
+
+    func setRating(imageID: Int64, rating: Int) async throws {
+        try await database.setRating(imageID: imageID, rating: rating)
+    }
+
+    func setFavorite(imageID: Int64, isFavorite: Bool) async throws {
+        try await database.setFavorite(imageID: imageID, isFavorite: isFavorite)
+    }
+
+    func markViewed(imageID: Int64, at timestamp: String) async throws {
+        try await database.markViewed(imageID: imageID, at: timestamp)
     }
 }

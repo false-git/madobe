@@ -5,13 +5,15 @@ import Testing
 
 struct TemporaryLibrary {
     let directory: URL
+    let databaseURL: URL
     let database: LibraryDatabase
 
     init() throws {
         directory = FileManager.default.temporaryDirectory
             .appending(path: "madobe-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        database = try LibraryDatabase(url: directory.appending(path: "library.sqlite"))
+        databaseURL = directory.appending(path: "library.sqlite")
+        database = try LibraryDatabase(url: databaseURL)
     }
 
     func cleanup() {

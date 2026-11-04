@@ -9,11 +9,11 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
     let width: Int
     let height: Int
     let format: String
-    let rating: Int
-    let isFavorite: Bool
+    var rating: Int
+    var isFavorite: Bool
     let addedAt: String
-    let lastViewedAt: String?
-    let viewCount: Int
+    var lastViewedAt: String?
+    var viewCount: Int
 
     /// 代表ファイル。生きたファイルがなければmissing行、実体がなければnil。
     let sourceFileID: Int64?

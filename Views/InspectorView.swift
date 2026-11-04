@@ -33,6 +33,35 @@ struct InspectorView: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
 
+                HStack(spacing: 4) {
+                    ForEach(1...5, id: \.self) { star in
+                        Button {
+                            Task {
+                                let rating = star == item.rating ? 0 : star
+                                await library.setRating(rating, for: item.imageID)
+                            }
+                        } label: {
+                            Image(systemName: star <= item.rating ? "star.fill" : "star")
+                                .foregroundStyle(star <= item.rating ? Color.yellow : Color.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("★\(star)")
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task {
+                            await library.toggleFavorite(for: item.imageID)
+                        }
+                    } label: {
+                        Image(systemName: item.isFavorite ? "heart.fill" : "heart")
+                            .foregroundStyle(item.isFavorite ? Color.pink : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(item.isFavorite ? "お気に入りから外す" : "お気に入りに追加")
+                }
+
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
                     detailRow("寸法", "\(item.width) × \(item.height)")
                     detailRow("形式", item.format.uppercased())
@@ -50,6 +79,17 @@ struct InspectorView: View {
                             .lineLimit(6)
                             .truncationMode(.middle)
                     }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("タグ")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TagEditorView(
+                        imageID: item.imageID,
+                        focusTrigger: library.tagFocusRequest
+                    )
+                    .id(item.imageID)
                 }
             }
             .padding(14)

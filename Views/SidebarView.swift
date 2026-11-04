@@ -14,8 +14,12 @@ struct SidebarView: View {
             }
         )) {
             Section("ライブラリ") {
-                Label("すべて", systemImage: "photo.on.rectangle.angled")
-                    .tag(LibraryFilter.all as LibraryFilter?)
+                filterRow("すべて", systemImage: "photo.on.rectangle.angled", filter: .all)
+                filterRow("お気に入り", systemImage: "heart", filter: .favorites)
+                filterRow("★4以上", systemImage: "star", filter: .ratingAtLeast(4))
+                filterRow("最近追加", systemImage: "clock", filter: .recentlyAdded)
+                filterRow("最近見た", systemImage: "clock.arrow.circlepath", filter: .recentlyViewed)
+                filterRow("実体なし", systemImage: "photo.badge.exclamationmark", filter: .missing)
             }
 
             Section("フォルダ") {
@@ -23,6 +27,14 @@ struct SidebarView: View {
                     if let id = folder.id {
                         folderRow(folder, id: id)
                             .tag(LibraryFilter.folder(id) as LibraryFilter?)
+                    }
+                }
+            }
+
+            Section("タグ") {
+                ForEach(library.tags) { tag in
+                    if let id = tag.id {
+                        filterRow(tag.name, systemImage: "tag", filter: .tag(id))
                     }
                 }
             }
@@ -51,6 +63,23 @@ struct SidebarView: View {
         }
     }
 
+    private func filterRow(
+        _ title: String,
+        systemImage: String,
+        filter: LibraryFilter
+    ) -> some View {
+        HStack(spacing: 6) {
+            Label(title, systemImage: systemImage)
+                .lineLimit(1)
+            Spacer()
+            Text("\(library.count(for: filter))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .tag(filter as LibraryFilter?)
+    }
+
     private func folderRow(_ folder: FolderRecord, id: Int64) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "folder")
@@ -68,6 +97,11 @@ struct SidebarView: View {
             }
 
             Spacer()
+
+            Text("\(library.count(for: .folder(id)))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
 
             if library.unreachableFolderIDs.contains(id) {
                 Image(systemName: "wifi.slash")

@@ -13,6 +13,10 @@ final class LibraryStore {
     var filter: LibraryFilter = .all
     private(set) var items: [LibraryItem] = []
     private(set) var folders: [FolderRecord] = []
+    private(set) var tags: [TagRecord] = []
+    private(set) var counts: [LibraryFilter: Int] = [:]
+    private(set) var tagsRevision = 0
+    private(set) var tagFocusRequest = 0
     var selectedImageID: Int64?
 
     private(set) var isLoading = false
@@ -26,6 +30,8 @@ final class LibraryStore {
     private var queuedFolders: [FolderRecord] = []
     private var didStart = false
     private var lastItemReload = Date.distantPast
+    private var reloadGeneration = 0
+    private var countsGeneration = 0
 
     var cellWidth: Double {
         didSet {
@@ -72,8 +78,10 @@ final class LibraryStore {
         guard service != nil else { return }
 
         await refreshFolders()
+        await refreshTags()
         await refreshReachability()
         await reloadItems()
+        await refreshCounts()
     }
 
     // MARK: - Items and folders
@@ -110,13 +118,25 @@ final class LibraryStore {
     func reloadItems() async {
         guard let service else { return }
 
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        let requestedFilter = filter
+
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if generation == reloadGeneration {
+                isLoading = false
+            }
+        }
 
         let interval = PerformanceLog.signposter.beginInterval("library.query")
         let start = ContinuousClock.now
         do {
-            let fetched = try await service.fetchItems(filter: filter)
+            let fetched = try await service.fetchItems(filter: requestedFilter)
+            guard generation == reloadGeneration, filter == requestedFilter else {
+                PerformanceLog.signposter.endInterval("library.query", interval)
+                return
+            }
             items = fetched
             if let selectedImageID, !fetched.contains(where: { $0.id == selectedImageID }) {
                 self.selectedImageID = nil
@@ -124,7 +144,9 @@ final class LibraryStore {
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
         } catch {
-            errorMessage = error.localizedDescription
+            if generation == reloadGeneration {
+                errorMessage = error.localizedDescription
+            }
         }
         PerformanceLog.signposter.endInterval("library.query", interval)
         if PerformanceLog.isEnabled {
@@ -139,6 +161,201 @@ final class LibraryStore {
             folders = try await service.fetchFolders()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshTags() async {
+        guard let service else { return }
+        do {
+            tags = try await service.fetchTags()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshCounts() async {
+        guard let service else { return }
+
+        countsGeneration += 1
+        let generation = countsGeneration
+        var result: [LibraryFilter: Int] = [:]
+        let fixedFilters: [LibraryFilter] = [
+            .all,
+            .favorites,
+            .ratingAtLeast(4),
+            .recentlyViewed,
+            .missing,
+        ]
+
+        for filter in fixedFilters {
+            do {
+                result[filter] = try await service.fetchCount(filter: filter)
+            } catch {
+                // サイドバーの件数は補助情報。失敗しても一覧は維持する。
+            }
+        }
+
+        result[.recentlyAdded] = result[.all]
+
+        for folder in folders {
+            guard let id = folder.id else { continue }
+            do {
+                result[.folder(id)] = try await service.fetchCount(filter: .folder(id))
+            } catch {
+                // 同上
+            }
+        }
+
+        for tag in tags {
+            guard let id = tag.id else { continue }
+            do {
+                result[.tag(id)] = try await service.fetchCount(filter: .tag(id))
+            } catch {
+                // 同上
+            }
+        }
+
+        guard generation == countsGeneration else { return }
+        counts = result
+    }
+
+    func count(for filter: LibraryFilter) -> Int {
+        counts[filter] ?? 0
+    }
+
+    func requestTagInputFocus() {
+        tagFocusRequest += 1
+    }
+
+    func tags(for imageID: Int64) async -> [TagRecord] {
+        guard let service else { return [] }
+        return (try? await service.fetchTags(forImageID: imageID)) ?? []
+    }
+
+    // MARK: - Ratings, favorites, tags
+
+    func setRating(_ rating: Int, for imageID: Int64) async {
+        guard let service else { return }
+        let clamped = min(max(rating, 0), 5)
+        do {
+            try await service.setRating(imageID: imageID, rating: clamped)
+            if let index = items.firstIndex(where: { $0.id == imageID }) {
+                items[index].rating = clamped
+            }
+            await refreshCounts()
+            if case .ratingAtLeast(let threshold) = filter, clamped < threshold {
+                await reloadItems()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleFavorite(for imageID: Int64) async {
+        guard let service else { return }
+        let current = items.first(where: { $0.id == imageID })?.isFavorite ?? false
+        let newValue = !current
+        do {
+            try await service.setFavorite(imageID: imageID, isFavorite: newValue)
+            if let index = items.firstIndex(where: { $0.id == imageID }) {
+                items[index].isFavorite = newValue
+            }
+            await refreshCounts()
+            if case .favorites = filter, !newValue {
+                await reloadItems()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func addTag(name: String, to imageID: Int64) async {
+        guard let service else { return }
+        let normalized = PathNormalizer.tagName(name)
+        guard !normalized.isEmpty else { return }
+
+        do {
+            let tag: TagRecord
+            if let existing = tags.first(where: { $0.name == normalized }) {
+                tag = existing
+            } else {
+                await refreshTags()
+                if let existing = tags.first(where: { $0.name == normalized }) {
+                    tag = existing
+                } else {
+                    tag = try await service.addTag(name: normalized)
+                    tags.append(tag)
+                    tags.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                }
+            }
+
+            guard let tagID = tag.id else { return }
+            try await service.attachTag(imageID: imageID, tagID: tagID)
+            tagsRevision += 1
+            await refreshTags()
+            await refreshCounts()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeTag(tagID: Int64, from imageID: Int64) async {
+        guard let service else { return }
+        do {
+            try await service.detachTag(imageID: imageID, tagID: tagID)
+            tagsRevision += 1
+            await refreshCounts()
+            if case .tag(let currentTagID) = filter, currentTagID == tagID {
+                await reloadItems()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func recordView(imageID: Int64) async {
+        guard let service else { return }
+        let timestamp = ISO8601Timestamp.now()
+        let current = items.first(where: { $0.id == imageID })
+        let wasUnviewed = current?.lastViewedAt == nil
+
+        do {
+            try await service.markViewed(imageID: imageID, at: timestamp)
+            if let index = items.firstIndex(where: { $0.id == imageID }) {
+                items[index].lastViewedAt = timestamp
+                items[index].viewCount += 1
+            }
+
+            if case .recentlyViewed = filter {
+                items.sort {
+                    ($0.lastViewedAt ?? "") > ($1.lastViewedAt ?? "")
+                }
+            }
+
+            if wasUnviewed {
+                await refreshCounts()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 指定時間表示された画像だけを「見た」として記録するためのタスク。
+    /// 画面遷移やウィンドウクローズでキャンセルすると記録されない。
+    func scheduleViewRecording(
+        imageID: Int64,
+        after delay: Duration = .milliseconds(500),
+        onRecorded: @escaping @MainActor (Int64) -> Void = { _ in }
+    ) -> Task<Void, Never> {
+        Task {
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await recordView(imageID: imageID)
+            onRecorded(imageID)
         }
     }
 
@@ -219,6 +436,7 @@ final class LibraryStore {
             selectedImageID = nil
         }
         await reloadItems()
+        await refreshCounts()
 
         if !added.isEmpty {
             startScan(folders: added)
@@ -241,6 +459,7 @@ final class LibraryStore {
             unreachableFolderIDs.remove(id)
             await refreshFolders()
             await reloadItems()
+            await refreshCounts()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -346,6 +565,8 @@ final class LibraryStore {
         await refreshFolders()
         await refreshReachability()
         await reloadItemsIfNeeded(force: true)
+        await refreshTags()
+        await refreshCounts()
 
         if !folderErrors.isEmpty {
             errorMessage = folderErrors.joined(separator: "\n")

@@ -51,6 +51,29 @@ struct ThumbnailCell: View {
                     .padding(4)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            if item.isFavorite || item.rating > 0 {
+                HStack(spacing: 4) {
+                    if item.rating > 0 {
+                        HStack(spacing: 1) {
+                            Image(systemName: "star.fill")
+                                .foregroundStyle(.yellow)
+                            Text("\(item.rating)")
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    if item.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .foregroundStyle(.pink)
+                    }
+                }
+                .font(.caption2)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.45), in: Capsule())
+                .padding(4)
+            }
+        }
         .overlay {
             if isSelected {
                 RoundedRectangle(cornerRadius: 4)

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct LibraryGridView: View {
@@ -23,6 +24,9 @@ struct LibraryGridView: View {
             } else {
                 grid
             }
+        }
+        .overlay {
+            KeyEventView(onKeyDown: handleKey)
         }
     }
 
@@ -52,6 +56,48 @@ struct LibraryGridView: View {
                 }
             }
             .padding(8)
+        }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let firstResponder = event.window?.firstResponder,
+              !(firstResponder is NSTextView) else {
+            return false
+        }
+
+        guard let item = library.selectedItem else {
+            return false
+        }
+
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
+            return false
+        }
+
+        if event.keyCode == 36 { // Return
+            onOpen(item)
+            return true
+        }
+
+        guard let characters = event.charactersIgnoringModifiers?.lowercased() else {
+            return false
+        }
+
+        switch characters {
+        case "f":
+            Task { await library.toggleFavorite(for: item.imageID) }
+            return true
+        case "0", "1", "2", "3", "4", "5":
+            if let rating = Int(characters) {
+                Task { await library.setRating(rating, for: item.imageID) }
+                return true
+            }
+            return false
+        case "t":
+            library.requestTagInputFocus()
+            return true
+        default:
+            return false
         }
     }
 
