@@ -12,6 +12,8 @@ struct LibraryGridView: View {
     @State private var columnCount = 1
     @State private var scrollNonce = 0
     @State private var scrollRequest: ScrollRequest?
+    @State private var showsCollectionPicker = false
+    @State private var pickerImageIDs: [Int64] = []
 
     private struct ScrollRequest: Equatable {
         let imageID: Int64
@@ -36,6 +38,9 @@ struct LibraryGridView: View {
         }
         .overlay {
             KeyEventView(onKeyDown: handleKey)
+        }
+        .sheet(isPresented: $showsCollectionPicker) {
+            CollectionPickerView(imageIDs: pickerImageIDs)
         }
     }
 
@@ -70,6 +75,12 @@ struct LibraryGridView: View {
                                 }
                             )
                             .id(item.id)
+                            .contextMenu {
+                                Button("コレクションへ追加…") {
+                                    pickerImageIDs = [item.imageID]
+                                    showsCollectionPicker = true
+                                }
+                            }
                         }
                     }
                     .padding(8)
@@ -141,6 +152,10 @@ struct LibraryGridView: View {
             return false
         case "t":
             library.requestTagInputFocus()
+            return true
+        case "c":
+            pickerImageIDs = [item.imageID]
+            showsCollectionPicker = true
             return true
         default:
             return false

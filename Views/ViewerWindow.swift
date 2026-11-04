@@ -16,6 +16,7 @@ struct ViewerWindow: View {
     @State private var modeBeforeFullScreen: ImageDisplayMode?
     @State private var showsOverlayBeforeFullScreen: Bool?
     @State private var showsTagEditor = false
+    @State private var showsCollectionPicker = false
     @State private var viewTask: Task<Void, Never>?
     @State private var pendingViewImageID: Int64?
     @State private var recordedImageID: Int64?
@@ -111,6 +112,11 @@ struct ViewerWindow: View {
                 }
                 .padding(16)
                 .frame(width: 340)
+            }
+        }
+        .sheet(isPresented: $showsCollectionPicker) {
+            if let item = currentItem {
+                CollectionPickerView(imageIDs: [item.imageID])
             }
         }
         .onAppear {
@@ -465,6 +471,12 @@ struct ViewerWindow: View {
         case "t":
             if currentItem != nil {
                 showsTagEditor = true
+                return true
+            }
+            return false
+        case "c":
+            if currentItem != nil {
+                showsCollectionPicker = true
                 return true
             }
             return false

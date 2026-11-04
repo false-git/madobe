@@ -14,6 +14,7 @@ final class LibraryStore {
     var sortOrder: LibrarySortOrder = .fileName
     private(set) var items: [LibraryItem] = []
     private(set) var folders: [FolderRecord] = []
+    private(set) var collections: [CollectionRecord] = []
     private(set) var tags: [TagRecord] = []
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
@@ -80,6 +81,7 @@ final class LibraryStore {
 
         await refreshFolders()
         await refreshTags()
+        await refreshCollections()
         await refreshReachability()
         await reloadItems()
         await refreshCounts()
@@ -88,10 +90,18 @@ final class LibraryStore {
     // MARK: - Items and folders
 
     func selectFilter(_ newFilter: LibraryFilter) {
+        if case .collection = newFilter {
+            sortOrder = .manual
+        }
         guard filter != newFilter else { return }
         filter = newFilter
         selectedImageID = nil
         Task { await reloadItems() }
+    }
+
+    func selectCollection(_ collection: CollectionRecord) {
+        guard let id = collection.id else { return }
+        selectFilter(.collection(id))
     }
 
     func select(_ item: LibraryItem?) {
@@ -180,6 +190,15 @@ final class LibraryStore {
         }
     }
 
+    func refreshCollections() async {
+        guard let service else { return }
+        do {
+            collections = try await service.fetchCollections()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func refreshCounts() async {
         guard let service else { return }
 
@@ -222,6 +241,14 @@ final class LibraryStore {
             }
         }
 
+        if !collections.isEmpty {
+            let collectionCounts = (try? await service.fetchCollectionCounts()) ?? [:]
+            for collection in collections {
+                guard let id = collection.id else { continue }
+                result[.collection(id)] = collectionCounts[id] ?? 0
+            }
+        }
+
         guard generation == countsGeneration else { return }
         counts = result
     }
@@ -237,6 +264,104 @@ final class LibraryStore {
     func tags(for imageID: Int64) async -> [TagRecord] {
         guard let service else { return [] }
         return (try? await service.fetchTags(forImageID: imageID)) ?? []
+    }
+
+    // MARK: - Collections
+
+    func collectionCount(for collection: CollectionRecord) -> Int {
+        guard let id = collection.id else { return 0 }
+        return count(for: .collection(id))
+    }
+
+    @discardableResult
+    func createCollection(name: String) async -> CollectionRecord? {
+        guard let service else { return nil }
+        let normalized = PathNormalizer.collectionName(name)
+        guard !normalized.isEmpty else {
+            errorMessage = CollectionError.emptyName.localizedDescription
+            return nil
+        }
+        guard !hasCollectionName(normalized) else {
+            errorMessage = "同じ名前のコレクションがあります。"
+            return nil
+        }
+
+        do {
+            let collection = try await service.createCollection(name: normalized)
+            await refreshCollections()
+            await refreshCounts()
+            return collection
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func renameCollection(_ collection: CollectionRecord, name: String) async {
+        guard let service, let id = collection.id else { return }
+        let normalized = PathNormalizer.collectionName(name)
+        guard !normalized.isEmpty else {
+            errorMessage = CollectionError.emptyName.localizedDescription
+            return
+        }
+        guard !hasCollectionName(normalized, excluding: id) else {
+            errorMessage = "同じ名前のコレクションがあります。"
+            return
+        }
+
+        do {
+            try await service.renameCollection(id: id, name: normalized)
+            await refreshCollections()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteCollection(_ collection: CollectionRecord) async {
+        guard let service, let id = collection.id else { return }
+
+        do {
+            try await service.deleteCollection(id: id)
+            if case .collection(let currentID) = filter, currentID == id {
+                filter = .all
+                selectedImageID = nil
+            }
+            await refreshCollections()
+            await reloadItems()
+            await refreshCounts()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func addImages(
+        _ imageIDs: [Int64],
+        to collection: CollectionRecord
+    ) async -> CollectionAddResult? {
+        guard let service, let collectionID = collection.id else { return nil }
+
+        do {
+            let result = try await service.addImages(
+                imageIDs,
+                toCollection: collectionID
+            )
+            await refreshCollections()
+            await refreshCounts()
+            if case .collection(let currentID) = filter, currentID == collectionID {
+                await reloadItems()
+            }
+            return result
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func hasCollectionName(_ normalizedName: String, excluding id: Int64? = nil) -> Bool {
+        collections.contains { collection in
+            collection.name == normalizedName && collection.id != id
+        }
     }
 
     // MARK: - Ratings, favorites, tags

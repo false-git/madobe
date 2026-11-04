@@ -3,6 +3,9 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(LibraryStore.self) private var library
     @State private var folderToRemove: FolderRecord?
+    @State private var showsNewCollection = false
+    @State private var collectionToRename: CollectionRecord?
+    @State private var collectionToDelete: CollectionRecord?
 
     var body: some View {
         List(selection: Binding<LibraryFilter?>(
@@ -28,6 +31,27 @@ struct SidebarView: View {
                         folderRow(folder, id: id)
                             .tag(LibraryFilter.folder(id) as LibraryFilter?)
                     }
+                }
+            }
+
+            Section {
+                ForEach(library.collections) { collection in
+                    if let id = collection.id {
+                        collectionRow(collection, id: id)
+                            .tag(LibraryFilter.collection(id) as LibraryFilter?)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("コレクション")
+                    Spacer()
+                    Button {
+                        showsNewCollection = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("新規コレクション")
                 }
             }
 
@@ -60,6 +84,43 @@ struct SidebarView: View {
             }
         } message: { _ in
             Text("画像と評価は残ります。")
+        }
+        .sheet(isPresented: $showsNewCollection) {
+            CollectionNameSheet(
+                title: "新規コレクション",
+                existingNames: library.collections.map(\.name)
+            ) { name in
+                Task { await library.createCollection(name: name) }
+            }
+        }
+        .sheet(item: $collectionToRename) { collection in
+            CollectionNameSheet(
+                title: "コレクション名を変更",
+                initialName: collection.name,
+                existingNames: library.collections
+                    .filter { $0.id != collection.id }
+                    .map(\.name)
+            ) { name in
+                Task { await library.renameCollection(collection, name: name) }
+            }
+        }
+        .confirmationDialog(
+            "コレクションを削除しますか？",
+            isPresented: Binding(
+                get: { collectionToDelete != nil },
+                set: { if !$0 { collectionToDelete = nil } }
+            ),
+            presenting: collectionToDelete
+        ) { collection in
+            Button("削除", role: .destructive) {
+                collectionToDelete = nil
+                Task { await library.deleteCollection(collection) }
+            }
+            Button("キャンセル", role: .cancel) {
+                collectionToDelete = nil
+            }
+        } message: { _ in
+            Text("画像と評価は削除されません。")
         }
     }
 
@@ -118,6 +179,31 @@ struct SidebarView: View {
             .disabled(library.isScanning)
         }
         .help(helpText(for: folder))
+    }
+
+    private func collectionRow(_ collection: CollectionRecord, id: Int64) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "rectangle.stack")
+                .foregroundStyle(.secondary)
+
+            Text(collection.name)
+                .lineLimit(1)
+
+            Spacer()
+
+            Text("\(library.count(for: .collection(id)))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .contextMenu {
+            Button("名前を変更") {
+                collectionToRename = collection
+            }
+            Button("削除", role: .destructive) {
+                collectionToDelete = collection
+            }
+        }
     }
 
     @ViewBuilder
