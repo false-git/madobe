@@ -17,6 +17,7 @@ struct LibraryBenchmark {
         var concurrency: Int?
         var allowsMassMissing = false
         var benchmarkFilters = false
+        var enumerateOnly = false
     }
 
     static func main() async {
@@ -27,6 +28,39 @@ struct LibraryBenchmark {
             print("error: \(error.localizedDescription)")
             printUsage()
             exit(1)
+        }
+
+        if options.enumerateOnly {
+            do {
+                for path in options.folders {
+                    let url = URL(fileURLWithPath: path, isDirectory: true)
+                    print("folder: \(url.path)")
+                    var files = 0
+                    var errors = 0
+                    var summary: FolderWalkSummary?
+                    let start = ContinuousClock.now
+
+                    for try await event in FolderWalker(strategy: options.walker).walk(folder: url) {
+                        switch event {
+                        case .file:
+                            files += 1
+                            if files % 2_000 == 0 {
+                                print("  ... \(files) files")
+                            }
+                        case .completed(let completed):
+                            summary = completed
+                            errors = completed.errorCount
+                        }
+                    }
+
+                    let elapsed = milliseconds(start.duration(to: .now))
+                    print("enumerate: files=\(files) errors=\(errors) completed=\(summary?.completed ?? false) duration=\(String(format: "%.1f", elapsed))ms")
+                }
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
         }
 
         guard let dataRoot = ProcessInfo.processInfo.environment["MADOBE_DATA_ROOT"],
@@ -149,6 +183,9 @@ struct LibraryBenchmark {
             case "--filters":
                 options.benchmarkFilters = true
 
+            case "--enumerate-only":
+                options.enumerateOnly = true
+
             case "--help", "-h":
                 printUsage()
                 exit(0)
@@ -167,7 +204,7 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
