@@ -1,9 +1,15 @@
+import AppKit
 import SwiftUI
 
 @main
 struct MadobeApp: App {
     @State private var library = LibraryStore()
     @State private var viewer = ViewerState()
+
+    init() {
+        // このアプリはウィンドウタブを使わない。標準の「Tab Barを表示」も不要。
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -20,15 +26,7 @@ struct MadobeApp: App {
                 .keyboardShortcut("o", modifiers: .command)
             }
 
-            CommandMenu("ライブラリ") {
-                Button("再スキャン") {
-                    library.rescanAll()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(library.folders.isEmpty || library.isScanning)
-            }
-
-            CommandMenu("表示") {
+            CommandGroup(after: .sidebar) {
                 Button("サムネイルを大きく") {
                     library.increaseGridSize()
                 }
@@ -38,6 +36,14 @@ struct MadobeApp: App {
                     library.decreaseGridSize()
                 }
                 .keyboardShortcut("-", modifiers: .command)
+            }
+
+            CommandMenu("ライブラリ") {
+                Button("再スキャン") {
+                    library.rescanAll()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(library.folders.isEmpty || library.isScanning)
             }
         }
 
