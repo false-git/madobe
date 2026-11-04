@@ -1,0 +1,60 @@
+name: Madobe
+
+options:
+  bundleIdPrefix: net.wizard-limit
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_APP_SANDBOX: NO
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  Madobe:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+      - path: Views
+      - path: Thumbnail
+        excludes: [".gitkeep"]
+      - path: ImageCache
+        excludes: [".gitkeep"]
+      - path: Settings
+        excludes: [".gitkeep"]
+      - path: Scanner
+      - path: Database
+        excludes: [".gitkeep"]
+      - path: Metadata
+        excludes: [".gitkeep"]
+      - path: Slideshow
+        excludes: [".gitkeep"]
+    settings:
+      base:
+        PRODUCT_NAME: Madobe
+        PRODUCT_BUNDLE_IDENTIFIER: net.wizard-limit.madobe
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Madobe
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+schemes:
+  Madobe:
+    build:
+      targets:
+        Madobe: all
+    run:
+      config: Debug
+    archive:
+      config: Release
