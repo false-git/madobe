@@ -10,6 +10,7 @@ struct MadobeApp: App {
     init() {
         // このアプリはウィンドウタブを使わない。標準の「Tab Barを表示」も不要。
         NSWindow.allowsAutomaticWindowTabbing = false
+        ViewerWindowConfigurator.shared.start()
     }
 
     var body: some Scene {
