@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Madobe
@@ -129,6 +130,77 @@ struct LibraryStoreTests {
 
         #expect(store.items.map(\.imageID) == [imageB, imageA])
         #expect(store.count(for: .collection(collectionID)) == 2)
+
+        try? store.database?.pool.close()
+    }
+
+    @Test("multiple selection and collection reordering work through the store")
+    @MainActor
+    func collectionSelectionAndReorder() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-reorder-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderURL = directory.appending(path: "library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folder = try await database.addFolder(path: folderURL.path)
+        let folderID = try #require(folder.id)
+        var imageIDs: [Int64] = []
+        for index in 0..<4 {
+            let imageID = try await insertImage(database, sha256: "store-reorder-\(index)")
+            imageIDs.append(imageID)
+            _ = try await insertFile(
+                database,
+                imageID: imageID,
+                path: folderURL.appending(path: "img\(index).png").path,
+                folderID: folderID
+            )
+        }
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        let created = await store.createCollection(name: "並べ替え")
+        let collection = try #require(created)
+        let collectionID = try #require(collection.id)
+        _ = await store.addImages(imageIDs, to: collection)
+
+        store.filter = .collection(collectionID)
+        store.sortOrder = .manual
+        await store.reloadItems()
+        #expect(store.items.map(\.imageID) == imageIDs)
+
+        store.select(store.items[1])
+        store.select(store.items[3], modifiers: .shift)
+        #expect(store.selectedImageIDs == [imageIDs[1], imageIDs[2], imageIDs[3]])
+        #expect(store.primarySelectedImageID == imageIDs[3])
+        #expect(store.orderedSelectionIDs == [imageIDs[1], imageIDs[2], imageIDs[3]])
+
+        store.select(store.items[0], modifiers: .command)
+        #expect(store.selectedImageIDs.count == 4)
+
+        store.select(store.items[3])
+        await store.moveImages([imageIDs[3]], toIndex: 0)
+        #expect(store.items.map(\.imageID) == [
+            imageIDs[3], imageIDs[0], imageIDs[1], imageIDs[2],
+        ])
+        #expect(store.primarySelectedImageID == imageIDs[3])
+
+        store.select(store.items[2]) // imageIDs[1]
+        await store.moveSelectedImages(by: 1)
+        #expect(store.items.map(\.imageID) == [
+            imageIDs[3], imageIDs[0], imageIDs[2], imageIDs[1],
+        ])
+
+        await store.removeImagesFromCurrentCollection([imageIDs[0]])
+        #expect(store.items.map(\.imageID) == [
+            imageIDs[3], imageIDs[2], imageIDs[1],
+        ])
+        #expect(store.count(for: .collection(collectionID)) == 3)
 
         try? store.database?.pool.close()
     }

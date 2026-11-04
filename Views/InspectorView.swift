@@ -26,6 +26,12 @@ struct InspectorView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if library.selectedImageIDs.count > 1 {
+                    Text("\(library.selectedImageIDs.count)枚を選択中")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
                 previewView(for: item, sourceAvailable: sourceAvailable)
 
                 Text(fileName(for: item))

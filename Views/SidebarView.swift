@@ -6,6 +6,7 @@ struct SidebarView: View {
     @State private var showsNewCollection = false
     @State private var collectionToRename: CollectionRecord?
     @State private var collectionToDelete: CollectionRecord?
+    @State private var collectionDropTargetID: Int64?
 
     var body: some View {
         List(selection: Binding<LibraryFilter?>(
@@ -195,6 +196,30 @@ struct SidebarView: View {
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .background(
+            collectionDropTargetID == id
+                ? Color.accentColor.opacity(0.14)
+                : Color.clear,
+            in: RoundedRectangle(cornerRadius: 4)
+        )
+        .dropDestination(for: String.self) { values, _ in
+            guard let imageIDs = values.lazy
+                .compactMap({ DragPayload.imageIDs(from: $0) })
+                .first(where: { !$0.isEmpty }) else {
+                return false
+            }
+            Task { await library.addImages(imageIDs, to: collection) }
+            return true
+        } isTargeted: { targeted in
+            if targeted {
+                collectionDropTargetID = id
+            } else if collectionDropTargetID == id {
+                collectionDropTargetID = nil
+            }
         }
         .contextMenu {
             Button("名前を変更") {

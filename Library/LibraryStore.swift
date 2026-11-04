@@ -19,7 +19,17 @@ final class LibraryStore {
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var tagFocusRequest = 0
-    var selectedImageID: Int64?
+    private(set) var selection = SelectionState.empty
+
+    var selectedImageIDs: Set<Int64> { selection.ids }
+    var selectionAnchorID: Int64? { selection.anchorID }
+    var primarySelectedImageID: Int64? { selection.primaryID }
+
+    /// 現在の表示順で並べた選択画像ID。ドラッグや一括操作に使う。
+    var orderedSelectionIDs: [Int64] {
+        guard !selection.ids.isEmpty else { return [] }
+        return items.compactMap { selection.ids.contains($0.id) ? $0.id : nil }
+    }
 
     private(set) var isLoading = false
     private(set) var errorMessage: String?
@@ -95,7 +105,7 @@ final class LibraryStore {
         }
         guard filter != newFilter else { return }
         filter = newFilter
-        selectedImageID = nil
+        selection = .empty
         Task { await reloadItems() }
     }
 
@@ -104,13 +114,55 @@ final class LibraryStore {
         selectFilter(.collection(id))
     }
 
-    func select(_ item: LibraryItem?) {
-        selectedImageID = item?.id
+    func select(_ item: LibraryItem?, modifiers: NSEvent.ModifierFlags = []) {
+        guard let item else {
+            selection = .empty
+            return
+        }
+
+        let selectionModifiers: SelectionModifiers
+        if modifiers.contains(.shift) {
+            selectionModifiers = .range
+        } else if modifiers.contains(.command) {
+            selectionModifiers = .toggle
+        } else {
+            selectionModifiers = .replace
+        }
+
+        selection = SelectionModel.select(
+            id: item.id,
+            in: items.map(\.id),
+            state: selection,
+            modifiers: selectionModifiers
+        )
+    }
+
+    func clearSelection() {
+        selection = .empty
+    }
+
+    private func pruneSelection(using fetched: [LibraryItem]) {
+        guard !selection.isEmpty else { return }
+
+        let fetchedIDs = Set(fetched.map(\.id))
+        var updated = selection
+        updated.ids.formIntersection(fetchedIDs)
+
+        if let anchorID = updated.anchorID, !fetchedIDs.contains(anchorID) {
+            updated.anchorID = updated.primaryID
+        }
+        if let primaryID = updated.primaryID, !fetchedIDs.contains(primaryID) {
+            updated.primaryID = fetched.first(where: { updated.ids.contains($0.id) })?.id
+        }
+        if updated.ids.isEmpty {
+            updated = .empty
+        }
+        selection = updated
     }
 
     var selectedItem: LibraryItem? {
-        guard let selectedImageID else { return nil }
-        return items.first(where: { $0.id == selectedImageID })
+        guard let primaryID = selection.primaryID else { return nil }
+        return items.first(where: { $0.id == primaryID })
     }
 
     func sourceURL(for item: LibraryItem) -> URL? {
@@ -155,9 +207,7 @@ final class LibraryStore {
                 return
             }
             items = fetched
-            if let selectedImageID, !fetched.contains(where: { $0.id == selectedImageID }) {
-                self.selectedImageID = nil
-            }
+            pruneSelection(using: fetched)
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
         } catch {
@@ -324,7 +374,7 @@ final class LibraryStore {
             try await service.deleteCollection(id: id)
             if case .collection(let currentID) = filter, currentID == id {
                 filter = .all
-                selectedImageID = nil
+                selection = .empty
             }
             await refreshCollections()
             await reloadItems()
@@ -355,6 +405,54 @@ final class LibraryStore {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    func addImagesToCurrentCollection(_ imageIDs: [Int64]) async {
+        guard case .collection(let collectionID) = filter,
+              let collection = collections.first(where: { $0.id == collectionID }) else {
+            return
+        }
+        _ = await addImages(imageIDs, to: collection)
+    }
+
+    func moveImages(_ imageIDs: [Int64], toIndex index: Int) async {
+        guard case .collection(let collectionID) = filter, let service else { return }
+        guard !imageIDs.isEmpty else { return }
+
+        do {
+            _ = try await service.moveImages(
+                inCollection: collectionID,
+                moving: imageIDs,
+                toIndex: index
+            )
+            await reloadItems()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func moveSelectedImages(by delta: Int) async {
+        guard case .collection = filter,
+              selectedImageIDs.count == 1,
+              let imageID = primarySelectedImageID,
+              let index = items.firstIndex(where: { $0.id == imageID }) else {
+            return
+        }
+        let target = min(max(index + delta, 0), max(items.count - 1, 0))
+        await moveImages([imageID], toIndex: target)
+    }
+
+    func removeImagesFromCurrentCollection(_ imageIDs: [Int64]) async {
+        guard case .collection(let collectionID) = filter, let service else { return }
+        guard !imageIDs.isEmpty else { return }
+
+        do {
+            _ = try await service.removeImages(imageIDs, fromCollection: collectionID)
+            await refreshCounts()
+            await reloadItems()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -565,7 +663,7 @@ final class LibraryStore {
 
         if let first = added.first, let id = first.id {
             filter = .folder(id)
-            selectedImageID = nil
+            selection = .empty
         }
         await reloadItems()
         await refreshCounts()
@@ -586,7 +684,7 @@ final class LibraryStore {
             try await service.removeFolder(id: id)
             if case .folder(id) = filter {
                 filter = .all
-                selectedImageID = nil
+                selection = .empty
             }
             unreachableFolderIDs.remove(id)
             await refreshFolders()

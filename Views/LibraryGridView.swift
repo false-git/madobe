@@ -14,6 +14,8 @@ struct LibraryGridView: View {
     @State private var scrollRequest: ScrollRequest?
     @State private var showsCollectionPicker = false
     @State private var pickerImageIDs: [Int64] = []
+    @State private var dropTargetID: Int64?
+    @State private var isTailDropTargeted = false
 
     private struct ScrollRequest: Equatable {
         let imageID: Int64
@@ -26,6 +28,13 @@ struct LibraryGridView: View {
 
     private var longEdge: ThumbnailSize {
         ThumbnailSize.bestFit(forPixelSize: cellWidth * displayScale)
+    }
+
+    private var collectionID: Int64? {
+        if case .collection(let id) = library.filter {
+            return id
+        }
+        return nil
     }
 
     var body: some View {
@@ -55,32 +64,19 @@ struct LibraryGridView: View {
 
             ScrollViewReader { scrollProxy in
                 ScrollView {
-                    LazyVGrid(
-                        columns: columns,
-                        alignment: .center,
-                        spacing: spacing
-                    ) {
-                        ForEach(library.items) { item in
-                            ThumbnailCell(
-                                item: item,
-                                cellWidth: cellWidth,
-                                longEdge: longEdge,
-                                isSourceAvailable: library.isSourceAvailable(item),
-                                isSelected: item.id == library.selectedImageID,
-                                onSelect: {
-                                    library.select(item)
-                                },
-                                onOpen: {
-                                    onOpen(item)
-                                }
-                            )
-                            .id(item.id)
-                            .contextMenu {
-                                Button("コレクションへ追加…") {
-                                    pickerImageIDs = [item.imageID]
-                                    showsCollectionPicker = true
-                                }
+                    VStack(spacing: 0) {
+                        LazyVGrid(
+                            columns: columns,
+                            alignment: .center,
+                            spacing: spacing
+                        ) {
+                            ForEach(library.items) { item in
+                                cell(for: item)
                             }
+                        }
+
+                        if collectionID != nil {
+                            tailDropZone
                         }
                     }
                     .padding(8)
@@ -97,6 +93,139 @@ struct LibraryGridView: View {
                 }
             }
         }
+    }
+
+    private func cell(for item: LibraryItem) -> some View {
+        let ids = dragIDs(for: item)
+
+        return ThumbnailCell(
+            item: item,
+            cellWidth: cellWidth,
+            longEdge: longEdge,
+            isSourceAvailable: library.isSourceAvailable(item),
+            isSelected: library.selectedImageIDs.contains(item.id),
+            onSelect: {
+                let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+                library.select(item, modifiers: modifiers)
+            },
+            onOpen: {
+                onOpen(item)
+            }
+        )
+        .id(item.id)
+        .draggable(DragPayload.string(for: ids)) {
+            Text("\(ids.count)枚")
+        }
+        .dropDestination(for: String.self) { values, _ in
+            handleDrop(values, before: item)
+        } isTargeted: { targeted in
+            guard collectionID != nil else { return }
+            if targeted {
+                dropTargetID = item.id
+            } else if dropTargetID == item.id {
+                dropTargetID = nil
+            }
+        }
+        .overlay(alignment: .leading) {
+            if collectionID != nil, dropTargetID == item.id {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 3)
+                    .padding(.vertical, 2)
+            }
+        }
+        .contextMenu {
+            Button("コレクションへ追加…") {
+                if !library.selectedImageIDs.contains(item.imageID) {
+                    library.select(item)
+                }
+                pickerImageIDs = library.orderedSelectionIDs
+                showsCollectionPicker = true
+            }
+
+            if collectionID != nil {
+                Divider()
+
+                Button("前へ移動") {
+                    selectIfNeeded(item)
+                    Task { await library.moveSelectedImages(by: -1) }
+                }
+
+                Button("後ろへ移動") {
+                    selectIfNeeded(item)
+                    Task { await library.moveSelectedImages(by: 1) }
+                }
+
+                Button("コレクションから削除", role: .destructive) {
+                    let targetIDs = library.selectedImageIDs.contains(item.imageID)
+                        ? library.orderedSelectionIDs
+                        : [item.imageID]
+                    Task { await library.removeImagesFromCurrentCollection(targetIDs) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tailDropZone: some View {
+        Color.clear
+            .frame(height: 80)
+            .contentShape(Rectangle())
+            .overlay {
+                if isTailDropTargeted {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .padding(4)
+                }
+            }
+            .dropDestination(for: String.self) { values, _ in
+                handleDrop(values, at: library.items.count)
+            } isTargeted: { targeted in
+                isTailDropTargeted = targeted
+            }
+    }
+
+    private func dragIDs(for item: LibraryItem) -> [Int64] {
+        if library.selectedImageIDs.contains(item.imageID) {
+            let selected = library.orderedSelectionIDs
+            return selected.isEmpty ? [item.imageID] : selected
+        }
+        return [item.imageID]
+    }
+
+    private func selectIfNeeded(_ item: LibraryItem) {
+        if !library.selectedImageIDs.contains(item.imageID) {
+            library.select(item)
+        }
+    }
+
+    @discardableResult
+    private func handleDrop(_ values: [String], before item: LibraryItem) -> Bool {
+        let index = library.items.firstIndex(where: { $0.id == item.id })
+            ?? library.items.count
+        return handleDrop(values, at: index)
+    }
+
+    @discardableResult
+    private func handleDrop(_ values: [String], at index: Int) -> Bool {
+        guard collectionID != nil else { return false }
+        guard let imageIDs = values.lazy
+            .compactMap({ DragPayload.imageIDs(from: $0) })
+            .first(where: { !$0.isEmpty }) else {
+            return false
+        }
+
+        dropTargetID = nil
+        isTailDropTargeted = false
+
+        let existingIDs = Set(library.items.map(\.id))
+        if Set(imageIDs).isSubset(of: existingIDs) {
+            Task { await library.moveImages(imageIDs, toIndex: index) }
+        } else {
+            // 別の一覧からのドロップは末尾に追加する。
+            Task { await library.addImagesToCurrentCollection(imageIDs) }
+        }
+        return true
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -132,6 +261,12 @@ struct LibraryGridView: View {
         case 126: // ↑
             moveSelection(.up)
             return true
+        case 51, 117: // Delete / Forward Delete
+            guard collectionID != nil else { return false }
+            let ids = library.orderedSelectionIDs
+            guard !ids.isEmpty else { return false }
+            Task { await library.removeImagesFromCurrentCollection(ids) }
+            return true
         default:
             break
         }
@@ -154,7 +289,9 @@ struct LibraryGridView: View {
             library.requestTagInputFocus()
             return true
         case "c":
-            pickerImageIDs = [item.imageID]
+            pickerImageIDs = library.orderedSelectionIDs.isEmpty
+                ? [item.imageID]
+                : library.orderedSelectionIDs
             showsCollectionPicker = true
             return true
         default:
@@ -163,7 +300,9 @@ struct LibraryGridView: View {
     }
 
     private func moveSelection(_ direction: GridNavigation.Direction) {
-        let current = library.items.firstIndex(where: { $0.id == library.selectedImageID })
+        let current = library.items.firstIndex(where: {
+            $0.id == library.primarySelectedImageID
+        })
 
         guard let target = GridNavigation.targetIndex(
             current: current,
@@ -183,7 +322,13 @@ struct LibraryGridView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if library.folders.isEmpty {
+        if collectionID != nil {
+            ContentUnavailableView {
+                Label("コレクションは空です", systemImage: "rectangle.stack")
+            } description: {
+                Text("グリッドから画像をドラッグするか、Cキーで追加してください。")
+            }
+        } else if library.folders.isEmpty {
             ContentUnavailableView {
                 Label("フォルダが登録されていません", systemImage: "folder.badge.plus")
             } description: {
