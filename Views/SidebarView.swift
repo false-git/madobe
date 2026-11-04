@@ -201,6 +201,12 @@ struct SidebarView: View {
             Text(collection.name)
                 .lineLimit(1)
 
+            if library.isTargetCollection(collection) {
+                Image(systemName: "scope")
+                    .foregroundStyle(Color.accentColor)
+                    .help("追加先")
+            }
+
             Spacer()
 
             Text("\(library.count(for: .collection(id)))")
@@ -233,6 +239,18 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
+            Button {
+                library.toggleTargetCollection(collection)
+            } label: {
+                if library.isTargetCollection(collection) {
+                    Label("追加先を解除", systemImage: "checkmark")
+                } else {
+                    Label("追加先に設定", systemImage: "scope")
+                }
+            }
+
+            Divider()
+
             Button("名前を変更") {
                 collectionToRename = collection
             }

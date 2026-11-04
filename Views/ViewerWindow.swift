@@ -112,6 +112,13 @@ struct ViewerWindow: View {
                     bottomBar
                 }
             }
+            .overlay(alignment: .bottom) {
+                FeedbackOverlay(feedback: library.feedback) {
+                    library.dismissFeedback()
+                }
+                .padding(.bottom, isFullScreen ? 24 : 72)
+                .animation(.easeInOut(duration: 0.15), value: library.feedback)
+            }
             .overlay {
                 KeyEventView(onKeyDown: handleKey)
             }
@@ -614,11 +621,21 @@ struct ViewerWindow: View {
             }
             return false
         case "c":
-            if currentItem != nil {
-                showsCollectionPicker = true
-                return true
+            guard let item = currentItem else { return false }
+            let imageID = item.imageID
+            let feedbackDuration: Duration = isFullScreen
+                ? .milliseconds(1500)
+                : .milliseconds(2500)
+            Task { @MainActor in
+                let outcome = await library.addToTargetCollection(
+                    [imageID],
+                    feedbackDuration: feedbackDuration
+                )
+                if outcome == .noTarget {
+                    showsCollectionPicker = true
+                }
             }
-            return false
+            return true
         default:
             return false
         }

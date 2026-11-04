@@ -32,6 +32,13 @@ struct ContentView: View {
         .overlay(alignment: .top) {
             banners
         }
+        .overlay(alignment: .bottom) {
+            FeedbackOverlay(feedback: library.feedback) {
+                library.dismissFeedback()
+            }
+            .padding(.bottom, 16)
+            .animation(.easeInOut(duration: 0.15), value: library.feedback)
+        }
     }
 
     @ToolbarContentBuilder

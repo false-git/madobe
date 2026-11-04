@@ -29,6 +29,8 @@ final class LibraryStore {
     private(set) var tagFocusRequest = 0
     private(set) var searchFocusRequest = 0
     private(set) var modelSuggestions: [String] = []
+    private(set) var targetCollectionID: Int64?
+    private(set) var feedback: TransientFeedback?
     private(set) var selection = SelectionState.empty
 
     var selectedImageIDs: Set<Int64> { selection.ids }
@@ -56,6 +58,7 @@ final class LibraryStore {
     private var reloadGeneration = 0
     private var countsGeneration = 0
     private var searchTask: Task<Void, Never>?
+    private var feedbackClearTask: Task<Void, Never>?
 
     var cellWidth: Double {
         didSet {
@@ -73,6 +76,9 @@ final class LibraryStore {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        targetCollectionID = defaults
+            .string(forKey: AppSettings.targetCollectionIDKey)
+            .flatMap(Int64.init)
 
         let storedSort = defaults.string(forKey: AppSettings.librarySortOrderKey)
         let loadedSort = storedSort.flatMap(LibrarySortOrder.init(rawValue:))
@@ -237,6 +243,118 @@ final class LibraryStore {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: - Target collection and feedback
+
+    var targetCollection: CollectionRecord? {
+        guard let targetCollectionID else { return nil }
+        return collections.first(where: { $0.id == targetCollectionID })
+    }
+
+    func setTargetCollection(_ collection: CollectionRecord?) {
+        let newID = collection?.id
+        guard targetCollectionID != newID else { return }
+        targetCollectionID = newID
+        saveTargetCollectionID()
+
+        if let collection {
+            showFeedback(
+                "「\(collection.name)」を追加先に設定しました。",
+                style: .info
+            )
+        } else {
+            showFeedback("追加先を解除しました。", style: .info)
+        }
+    }
+
+    func toggleTargetCollection(_ collection: CollectionRecord) {
+        guard let id = collection.id else { return }
+        if targetCollectionID == id {
+            setTargetCollection(nil)
+        } else {
+            setTargetCollection(collection)
+        }
+    }
+
+    func isTargetCollection(_ collection: CollectionRecord) -> Bool {
+        targetCollectionID != nil && targetCollectionID == collection.id
+    }
+
+    @discardableResult
+    func addToTargetCollection(
+        _ imageIDs: [Int64],
+        feedbackDuration: Duration = .milliseconds(2500)
+    ) async -> TargetAddOutcome {
+        guard let targetCollection else { return .noTarget }
+        guard !imageIDs.isEmpty else {
+            return .failed("追加する画像がありません。")
+        }
+        guard let result = await addImages(imageIDs, to: targetCollection) else {
+            let message = errorMessage ?? "コレクションへ追加できませんでした。"
+            showFeedback(message, style: .error, duration: feedbackDuration)
+            return .failed(message)
+        }
+
+        let message: String
+        if result.added > 0, result.skipped > 0 {
+            message = "「\(targetCollection.name)」に\(result.added)枚追加、\(result.skipped)枚は追加済み"
+        } else if result.added > 0 {
+            message = "「\(targetCollection.name)」に\(result.added)枚追加しました"
+        } else {
+            message = "「\(targetCollection.name)」には追加済みです"
+        }
+
+        showFeedback(
+            message,
+            style: result.added > 0 ? .success : .info,
+            duration: feedbackDuration
+        )
+        return .added(
+            collectionName: targetCollection.name,
+            added: result.added,
+            skipped: result.skipped
+        )
+    }
+
+    func showFeedback(
+        _ message: String,
+        style: TransientFeedback.Style = .success,
+        duration: Duration = .milliseconds(2500)
+    ) {
+        feedbackClearTask?.cancel()
+        let item = TransientFeedback(message: message, style: style)
+        feedback = item
+
+        feedbackClearTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            guard self?.feedback?.id == item.id else { return }
+            self?.feedback = nil
+        }
+    }
+
+    func dismissFeedback() {
+        feedbackClearTask?.cancel()
+        feedbackClearTask = nil
+        feedback = nil
+    }
+
+    private func saveTargetCollectionID() {
+        if let targetCollectionID {
+            defaults.set(String(targetCollectionID), forKey: AppSettings.targetCollectionIDKey)
+        } else {
+            defaults.removeObject(forKey: AppSettings.targetCollectionIDKey)
+        }
+    }
+
+    private func validateTargetCollection() {
+        guard let targetCollectionID else { return }
+        guard collections.contains(where: { $0.id == targetCollectionID }) else {
+            self.targetCollectionID = nil
+            saveTargetCollectionID()
+            return
+        }
     }
 
     /// スライドショーの「次のコレクションへ」に使う。最後は先頭へ戻る。
@@ -480,6 +598,7 @@ final class LibraryStore {
         guard let service else { return }
         do {
             collections = try await service.fetchCollections()
+            validateTargetCollection()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -610,10 +729,16 @@ final class LibraryStore {
 
     func deleteCollection(_ collection: CollectionRecord) async {
         guard let service, let id = collection.id else { return }
+        let wasTarget = targetCollectionID == id
 
         do {
             try await service.deleteCollection(id: id)
             collectionSortOrders.removeValue(forKey: id)
+            if wasTarget {
+                targetCollectionID = nil
+                saveTargetCollectionID()
+                showFeedback("追加先を解除しました。", style: .info)
+            }
             saveCollectionSortOrders()
             if case .collection(let currentID) = filter, currentID == id {
                 filter = .all
