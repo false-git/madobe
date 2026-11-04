@@ -12,14 +12,20 @@ struct LibraryGridView: View {
     @State private var columnCount = 1
     @State private var scrollNonce = 0
     @State private var scrollRequest: ScrollRequest?
-    @State private var showsCollectionPicker = false
-    @State private var pickerImageIDs: [Int64] = []
+    @State private var collectionPickerRequest: CollectionPickerRequest?
     @State private var dropTargetID: Int64?
     @State private var isTailDropTargeted = false
 
     private struct ScrollRequest: Equatable {
         let imageID: Int64
         let nonce: Int
+    }
+
+    /// シートの表示と画像IDを同時に渡す。表示状態と配列を別々に更新すると、
+    /// シートが空の配列を掴むことがある。
+    private struct CollectionPickerRequest: Identifiable {
+        let id = UUID()
+        let imageIDs: [Int64]
     }
 
     private var cellWidth: CGFloat {
@@ -48,8 +54,8 @@ struct LibraryGridView: View {
         .overlay {
             KeyEventView(onKeyDown: handleKey)
         }
-        .sheet(isPresented: $showsCollectionPicker) {
-            CollectionPickerView(imageIDs: pickerImageIDs)
+        .sheet(item: $collectionPickerRequest) { request in
+            CollectionPickerView(imageIDs: request.imageIDs)
         }
     }
 
@@ -136,11 +142,7 @@ struct LibraryGridView: View {
         }
         .contextMenu {
             Button("コレクションへ追加…") {
-                if !library.selectedImageIDs.contains(item.imageID) {
-                    library.select(item)
-                }
-                pickerImageIDs = library.orderedSelectionIDs
-                showsCollectionPicker = true
+                presentCollectionPicker(for: item)
             }
 
             if collectionID != nil {
@@ -197,6 +199,14 @@ struct LibraryGridView: View {
         if !library.selectedImageIDs.contains(item.imageID) {
             library.select(item)
         }
+    }
+
+    private func presentCollectionPicker(for item: LibraryItem) {
+        selectIfNeeded(item)
+        let selected = library.orderedSelectionIDs
+        collectionPickerRequest = CollectionPickerRequest(
+            imageIDs: selected.isEmpty ? [item.imageID] : selected
+        )
     }
 
     @discardableResult
@@ -289,10 +299,7 @@ struct LibraryGridView: View {
             library.requestTagInputFocus()
             return true
         case "c":
-            pickerImageIDs = library.orderedSelectionIDs.isEmpty
-                ? [item.imageID]
-                : library.orderedSelectionIDs
-            showsCollectionPicker = true
+            presentCollectionPicker(for: item)
             return true
         default:
             return false
