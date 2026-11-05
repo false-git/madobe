@@ -293,6 +293,62 @@ struct LibraryStoreTests {
         try? store.database?.pool.close()
     }
 
+    @Test("sidebar counts cover folders, tags, and collections after start")
+    @MainActor
+    func sidebarCountsCoverAllSections() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-counts-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderAURL = directory.appending(path: "folder-a", directoryHint: .isDirectory)
+        let folderBURL = directory.appending(path: "folder-b", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderAURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderBURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folderA = try await database.addFolder(path: folderAURL.path)
+        let folderB = try await database.addFolder(path: folderBURL.path)
+        let folderAID = try #require(folderA.id)
+        let folderBID = try #require(folderB.id)
+
+        let firstImage = try await insertImage(database, sha256: "counts-a")
+        let secondImage = try await insertImage(database, sha256: "counts-b")
+        _ = try await insertFile(
+            database,
+            imageID: firstImage,
+            path: folderAURL.appending(path: "a.png").path,
+            folderID: folderAID
+        )
+        _ = try await insertFile(
+            database,
+            imageID: secondImage,
+            path: folderBURL.appending(path: "b.png").path,
+            folderID: folderBID
+        )
+
+        let tag = try await database.addTag(name: "counts-tag")
+        let tagID = try #require(tag.id)
+        try await database.attachTag(imageID: firstImage, tagID: tagID)
+
+        let collection = try await database.createCollection(name: "counts-collection")
+        let collectionID = try #require(collection.id)
+        _ = try await database.addImages([firstImage], toCollection: collectionID)
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        defer { try? store.database?.pool.close() }
+
+        #expect(store.count(for: .all) == 2)
+        #expect(store.count(for: .recentlyAdded) == 2)
+        #expect(store.count(for: .folder(folderAID)) == 1)
+        #expect(store.count(for: .folder(folderBID)) == 1)
+        #expect(store.count(for: .tag(tagID)) == 1)
+        #expect(store.count(for: .collection(collectionID)) == 1)
+    }
+
     @Test("unregistering a folder keeps its images available")
     @MainActor
     func unregisteringFolderKeepsItemsAvailable() async throws {
