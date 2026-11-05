@@ -29,6 +29,8 @@ struct LibraryBenchmark {
         var migrateOnly = false
         var benchmarkMetadata = false
         var benchmarkSearch = false
+        var repairCount = 0
+        var purgeCount = 0
     }
 
     static func main() async {
@@ -86,6 +88,26 @@ struct LibraryBenchmark {
                     schema: options.createV2Schema ? .v2 : .v1,
                     seedImageCount: options.seedImageCount
                 )
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
+        }
+
+        if options.repairCount > 0 {
+            do {
+                try await runRepairBenchmark(count: options.repairCount)
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
+        }
+
+        if options.purgeCount > 0 {
+            do {
+                try await runPurgeBenchmark(count: options.purgeCount)
             } catch {
                 print("error: \(error)")
                 exit(1)
@@ -255,6 +277,24 @@ struct LibraryBenchmark {
             case "--sorts":
                 options.benchmarkSorts = true
 
+            case "--repair":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value > 0 else {
+                    throw BenchmarkError.missingValue("--repair")
+                }
+                options.repairCount = value
+
+            case "--purge":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value > 0 else {
+                    throw BenchmarkError.missingValue("--purge")
+                }
+                options.purgeCount = value
+
             case "--enumerate-only":
                 options.enumerateOnly = true
 
@@ -328,14 +368,16 @@ struct LibraryBenchmark {
             || options.benchmarkMetadata
             || options.benchmarkSearch
             || options.benchmarkFilters
-            || options.benchmarkSorts else {
+            || options.benchmarkSorts
+            || options.repairCount > 0
+            || options.purgeCount > 0 else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -681,6 +723,243 @@ struct LibraryBenchmark {
             counts.count,
             milliseconds(countsStart.duration(to: .now))
         ))
+    }
+
+    private static func runRepairBenchmark(count: Int) async throws {
+        let openStart = ContinuousClock.now
+        let database = try makeFreshDatabase()
+        defer { try? database.pool.close() }
+        print(String(
+            format: "db open (fresh): %.1fms",
+            milliseconds(openStart.duration(to: .now))
+        ))
+
+        let filesDirectory = DatabaseLocation.dataRootURL.appending(
+            path: "repair-files",
+            directoryHint: .isDirectory
+        )
+        try? FileManager.default.removeItem(at: filesDirectory)
+        try FileManager.default.createDirectory(
+            at: filesDirectory,
+            withIntermediateDirectories: true
+        )
+
+        let fileStart = ContinuousClock.now
+        for index in 0..<count {
+            let path = filesDirectory.appending(
+                path: String(format: "f%06d.png", index),
+                directoryHint: .notDirectory
+            ).path
+            guard FileManager.default.createFile(atPath: path, contents: nil) else {
+                throw BenchmarkError.invalidValue("--repair", "file creation failed")
+            }
+        }
+        print(String(
+            format: "repair files: count=%d create=%.1fms",
+            count,
+            milliseconds(fileStart.duration(to: .now))
+        ))
+
+        let addedAt = ISO8601Timestamp.now()
+        let insertStart = ContinuousClock.now
+        try await database.pool.write { db in
+            let imageStatement = try db.makeStatement(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, 10, 10, 'png', 0, 0, ?, 0)
+                """)
+            let fileStatement = try db.makeStatement(sql: """
+                INSERT INTO image_files
+                  (image_id, path, folder_id, file_name, size, mtime,
+                   is_missing, sort_key, name_sort_key)
+                VALUES (?, ?, NULL, ?, 1, 0, 1, ?, ?)
+                """)
+
+            for index in 0..<count {
+                let fileName = String(format: "f%06d.png", index)
+                try imageStatement.execute(arguments: [
+                    "repair-\(index)", addedAt,
+                ])
+                let imageID = db.lastInsertedRowID
+                let path = filesDirectory.appending(
+                    path: fileName,
+                    directoryHint: .notDirectory
+                ).path
+                try fileStatement.execute(arguments: [
+                    imageID, path, fileName,
+                    SortKey.make(from: path), SortKey.make(fromName: fileName),
+                ])
+            }
+        }
+        print(String(
+            format: "repair rows: insert=%.1fms",
+            milliseconds(insertStart.duration(to: .now))
+        ))
+
+        let start = ContinuousClock.now
+        let engine = MissingRepairEngine(database: database, batchSize: 200)
+        let stats = try await engine.run()
+        print(String(
+            format: "repair: checked=%d repaired=%d confirmedMissing=%d deferred=%d duration=%.1fms",
+            stats.checked,
+            stats.repaired,
+            stats.confirmedMissing,
+            stats.deferred,
+            milliseconds(start.duration(to: .now))
+        ))
+    }
+
+    private static func runPurgeBenchmark(count: Int) async throws {
+        let openStart = ContinuousClock.now
+        let database = try makeFreshDatabase()
+        defer { try? database.pool.close() }
+        print(String(
+            format: "db open (fresh): %.1fms",
+            milliseconds(openStart.duration(to: .now))
+        ))
+
+        let root = DatabaseLocation.dataRootURL.appending(
+            path: "purge-root",
+            directoryHint: .isDirectory
+        )
+        try? FileManager.default.removeItem(at: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let folder = try await database.addFolder(path: root.path)
+        let folderID = try requireID(folder.id)
+
+        let liveCount = max(1, count / 10)
+        let fileStart = ContinuousClock.now
+        for index in 0..<liveCount {
+            let path = root.appending(
+                path: String(format: "live%06d.png", index),
+                directoryHint: .notDirectory
+            ).path
+            try Data("image".utf8).write(to: URL(fileURLWithPath: path))
+        }
+        print(String(
+            format: "purge live files: count=%d create=%.1fms",
+            liveCount,
+            milliseconds(fileStart.duration(to: .now))
+        ))
+
+        let addedAt = ISO8601Timestamp.now()
+        let insertStart = ContinuousClock.now
+        let imageIDs: [Int64] = try await database.pool.write { db -> [Int64] in
+            var insertedIDs: [Int64] = []
+            let imageStatement = try db.makeStatement(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES (?, 10, 10, 'png', 0, 0, ?, 0)
+                """)
+            let fileStatement = try db.makeStatement(sql: """
+                INSERT INTO image_files
+                  (image_id, path, folder_id, file_name, size, mtime,
+                   is_missing, sort_key, name_sort_key)
+                VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)
+                """)
+
+            for index in 0..<(count + liveCount) {
+                let isMissing = index < count
+                let fileName = isMissing
+                    ? String(format: "missing%06d.png", index)
+                    : String(format: "live%06d.png", index - count)
+                let path = isMissing
+                    ? root.appending(path: "gone/\(fileName)", directoryHint: .notDirectory).path
+                    : root.appending(path: fileName, directoryHint: .notDirectory).path
+                try imageStatement.execute(arguments: [
+                    "purge-\(index)", addedAt,
+                ])
+                let imageID = db.lastInsertedRowID
+                insertedIDs.append(imageID)
+                try fileStatement.execute(arguments: [
+                    imageID, path, folderID, fileName, isMissing ? 1 : 0,
+                    SortKey.make(from: path), SortKey.make(fromName: fileName),
+                ])
+            }
+            return insertedIDs
+        }
+        print(String(
+            format: "purge rows: insert=%.1fms images=%d",
+            milliseconds(insertStart.duration(to: .now)),
+            imageIDs.count
+        ))
+
+        let collection = try await database.createCollection(name: "purge-bench")
+        let collectionID = try requireID(collection.id)
+        _ = try await database.addImages(imageIDs, toCollection: collectionID)
+
+        let candidateStart = ContinuousClock.now
+        let candidates = try await database.fetchMissingPurgeCandidates()
+        print(String(
+            format: "purge candidates: count=%d query=%.1fms",
+            candidates.count,
+            milliseconds(candidateStart.duration(to: .now))
+        ))
+
+        let planStart = ContinuousClock.now
+        let plan = await MissingPurgePlanner.plan(
+            candidates: candidates,
+            folderPaths: [folderID: root.path]
+        )
+        print(String(
+            format: "purge plan: targets=%d excludedPresent=%d excludedUnreachable=%d duration=%.1fms",
+            plan.targets.count,
+            plan.excludedPresent,
+            plan.excludedUnreachable,
+            milliseconds(planStart.duration(to: .now))
+        ))
+
+        let purgeStart = ContinuousClock.now
+        let result = try await database.purgeMissingImages(plan.targets)
+        print(String(
+            format: "purge execute: deletedImages=%d deletedFiles=%d affectedCollections=%d duration=%.1fms",
+            result.deletedImages,
+            result.deletedFiles,
+            result.affectedCollectionIDs.count,
+            milliseconds(purgeStart.duration(to: .now))
+        ))
+
+        let remaining = try await database.pool.read { db -> (Int, Int, [Int]) in
+            let images = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM images") ?? 0
+            let items = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM collection_items") ?? 0
+            let positions = try Int.fetchAll(
+                db,
+                sql: "SELECT position FROM collection_items WHERE collection_id = ? ORDER BY position",
+                arguments: [collectionID]
+            )
+            return (images, items, positions)
+        }
+        let positionsMatch = remaining.2 == Array(0..<remaining.2.count)
+        print("purge remaining: images=\(remaining.0) collectionItems=\(remaining.1) positionsContinuous=\(positionsMatch)")
+    }
+
+    private static func makeFreshDatabase() throws -> LibraryDatabase {
+        let dataRoot = DatabaseLocation.dataRootURL
+        try FileManager.default.createDirectory(
+            at: dataRoot,
+            withIntermediateDirectories: true
+        )
+
+        let databaseURL = DatabaseLocation.databaseURL
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(
+                at: URL(fileURLWithPath: databaseURL.path + suffix)
+            )
+        }
+        try? FileManager.default.removeItem(
+            at: dataRoot.appending(
+                path: DatabaseBackup.directoryName,
+                directoryHint: .isDirectory
+            )
+        )
+        return try LibraryDatabase(url: databaseURL)
+    }
+
+    private static func requireID(_ id: Int64?) throws -> Int64 {
+        guard let id else {
+            throw BenchmarkError.invalidValue("id", "missing")
+        }
+        return id
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {

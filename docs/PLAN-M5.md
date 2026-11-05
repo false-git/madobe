@@ -4,7 +4,7 @@
 - 前提：M4完了・mainへマージ済み（2026-11-04）。`M5` ブランチを作成済み。作業ツリーには未追跡の `spec-m5.md` と `release.sh` がある
 - 参考：`docs/PLAN-M2.md`（DB・走査）、`docs/PLAN-M3.md`（コレクション・設定）、`docs/PLAN-M4.md`（メタデータ・検索・FSEvents）、`docs/MEASURE-M4.md`（M4の実測と未確認項目）
 - 作成日：2026-11-05
-- 状態：計画（2026-11-05 承認済み、M5-1〜M5-5完了、M5-6承認待ち）
+- 状態：計画（2026-11-05 承認済み、M5-1〜M5-6完了、GUI確認待ち）
 
 ## 1. ゴールと受け入れ
 
@@ -71,7 +71,7 @@ M5の受け入れ（SPEC §12 M5）：
 | パージ後のキャッシュ | コミット後に sha256 の全サイズ（256/512）を削除し、メモリ上のサムネイル・デコード画像も該当分または全消去する | spec-m5 §6。DBとキャッシュの不一致を残さない |
 | FTS | `images` の DELETE トリガーで `images_fts` を同期する。パージSQLで直接FTSを触らない | 既存v3のトリガーを再利用 |
 | テスト | Swift Testing。既存146件を維持し、状態定義・修復・並び方向・Finder表示・パージを追加 | 既存構成に合わせる |
-| 計測 | `MadobeBench` に `--sorts`、`--missing`、`--repair`、`--purge` を追加 | 実装と同じDBコードで測る |
+| 計測 | `MadobeBench` に `--sorts`、`--repair`、`--purge` を追加。missingフィルタは既存の `--filters` を使う | 実装と同じDBコードで測る |
 | ドキュメント | `docs/MEASURE-M5.md` を追加し、実測値と未確認項目を記録する | AGENTS.md §3 |
 
 ### 2.1 spec-m5との差分・読み替え
@@ -138,7 +138,7 @@ M4のDB（v3）には `app_state` がない。M5初回起動でv4を適用し、
 | `SidebarView` / `ContentView` | パージの入口、確認シート、件数更新 |
 | `ThumbnailDiskCache` / `ThumbnailStore` / `ImageCache` | sha256単位のキャッシュ削除を追加 |
 | `LibraryService` | `markPathsMissing` を公開し、実在パス取得、修復、パージのAPIを追加 |
-| `Tools/library-benchmark.swift` | `--sorts`、`--missing`、`--repair`、`--purge` を追加 |
+| `Tools/library-benchmark.swift` | `--sorts`、`--repair`、`--purge` を追加 |
 | `project.yml` | 追加依存なし。新規ファイルがアプリ・テスト・ベンチの対象に入ることを確認 |
 
 ### 4.4 既存挙動の変更点
@@ -706,7 +706,7 @@ ImageCache/   ImageCache.removeAll() / evict(identities:)
 Views/        SortMenu、LibraryGridView、ViewerWindow、SidebarView、
               ContentView、MissingPurgeSheet、ThumbnailCell
 Tests/        状態定義、修復、並び方向、Finder表示、パージ、v4移行
-Tools/        library-benchmark（--sorts、--missing、--repair、--purge）
+Tools/        library-benchmark（--sorts、--repair、--purge。missingは--filters）
 ```
 
 依存はM2〜M4と同じ `Views → Library → Database`、`Views → Thumbnail/ImageCache`。`FinderRevealPlan` と `MissingPurgePlanner` はSwiftUIに依存させない。`Database/` はファイルシステムに依存させず、存在確認は `Library/` 側で行う。
@@ -888,8 +888,8 @@ GUI確認（ユーザー確認待ち）：
 - 失敗項目は原因と対応を記録し、M5受け入れ可否を人が判断
 - M5の非目標（自動パージ、Undo、方向の全項目展開等）が入っていない
 - docsに個人パス・共有名・ホスト名を書いていない
-- 既存164件＋M5追加テストがすべて通る
-- 21,622枚のv3 DBからv4へ移行し、バックアップから復元できることを確認
+- 既存179件＋M5追加テストがすべて通る
+- 21,622枚のv3 DBからv4へ移行し、バックアップから復元できることを確認（移行は計測済み。手動復元は未確認）
 
 ## 11. 実装順序と依存
 
@@ -945,7 +945,7 @@ M5-1 missingの定義・表示・既存データ修復
 1. テスト用のデータルートとキャッシュルートを分離し、クリーンな状態から始める
 2. M4ブランチのビルドで21,622枚のv3 DBを作る（または既存のM4 DBをコピーする）
 3. M5ビルドでそのDBを開き、バックアップが作られ、v4が適用されること、件数が変わらないことを確認する
-4. `MadobeBench --sorts` で並び方向を、`--missing` で代表選択・missingフィルタを測る
+4. `MadobeBench --sorts` で並び方向を、`--filters` で代表選択・missingフィルタを測る
 5. `MadobeBench --repair` で旧データ修復の時間を測る（合成ファイルと実ファイルの両方）
 6. `MadobeBench --purge` で候補取得・再確認・DB削除・キャッシュ削除を測る
 7. GUIでフォルダを登録解除し、画像が「すべて」に残り、「実体なし」に入らないことを確認する
@@ -1020,7 +1020,7 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
 # 代表選択・missingフィルタ
 MADOBE_DATA_ROOT=/tmp/madobe-m5-db \
 MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
-  .build/Build/Products/Release/MadobeBench --missing 21622
+  .build/Build/Products/Release/MadobeBench --filters /tmp/madobe-m5-empty
 
 # 旧missingデータの修復（合成ファイル）
 MADOBE_DATA_ROOT=/tmp/madobe-m5-repair \
@@ -1119,9 +1119,11 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
 
 2026-11-05：パージで「未登録ファイル＋親ディレクトリなし」が必ず「到達できない」になる問題を修正。未登録パスは、ローカルボリュームまたはマウント中の `/Volumes/<name>` が到達可能なら、親ディレクトリの欠落を確認済みの不在として扱うようにした。NAS未マウント時は従来どおり対象外。`xcodebuild test` で179件成功。push済み。
 
+2026-11-05：M5-6完了。`docs/MEASURE-M5.md` にv3→v4移行、一覧・検索・並び方向の回帰、21,622件の修復、21,622件のパージ、テスト179件、未確認項目を記録。`MadobeBench` に `--repair` / `--purge` を追加。21,622件の修復は中央値245.7ms、パージは候補取得18.5ms・再確認67.8ms・DB削除135.7ms（いずれも合成データ、Release）。GUIの通し確認、実NAS、Finder表示時間、ビューア起点missingの単体時間、キャッシュ削除時間、バックアップからの手動復元は未確認。push済み。
+
 - [x] M5-1 missingの定義・表示・既存データ修復
 - [x] M5-2 並び順の方向
 - [x] M5-3 Finderに表示
 - [x] M5-4 ビューア起点のmissing確定
 - [x] M5-5 実体なしのパージ
-- [ ] M5-6 受け入れ計測・仕上げ
+- [x] M5-6 受け入れ計測・仕上げ
