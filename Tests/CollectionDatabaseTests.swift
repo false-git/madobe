@@ -288,11 +288,58 @@ struct LibrarySortOrderTests {
         let added = try await temporary.database.fetchItems(filter: .all, sort: .addedAt)
         #expect(added.map(\.sha256) == ["date-newer", "date-middle", "date-older"])
 
+        let addedAscending = try await temporary.database.fetchItems(
+            filter: .all,
+            sort: .addedAtAscending
+        )
+        #expect(addedAscending.map(\.sha256) == ["date-older", "date-middle", "date-newer"])
+
         let fileDate = try await temporary.database.fetchItems(filter: .all, sort: .fileDate)
         #expect(fileDate.map(\.sha256) == ["date-newer", "date-middle", "date-older"])
 
+        let fileDateAscending = try await temporary.database.fetchItems(
+            filter: .all,
+            sort: .fileDateAscending
+        )
+        #expect(fileDateAscending.map(\.sha256) == ["date-older", "date-middle", "date-newer"])
+
         let rating = try await temporary.database.fetchItems(filter: .all, sort: .rating)
         #expect(rating.map(\.sha256) == ["date-newer", "date-middle", "date-older"])
+    }
+
+    @Test("ascending date sorts keep a stable id order for ties")
+    func ascendingDateSortsAreStable() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let addedAt = "2026-01-01T00:00:00.000Z"
+        var imageIDs: [Int64] = []
+        for index in 0..<3 {
+            let imageID = try await insertImage(
+                temporary.database,
+                sha256: "tie-\(index)",
+                addedAt: addedAt
+            )
+            imageIDs.append(imageID)
+            _ = try await insertFile(
+                temporary.database,
+                imageID: imageID,
+                path: "/tmp/madobe-tie/\(index).png",
+                mtime: 100
+            )
+        }
+
+        let addedAscending = try await temporary.database.fetchItems(
+            filter: .all,
+            sort: .addedAtAscending
+        )
+        #expect(addedAscending.map(\.imageID) == imageIDs)
+
+        let fileDateAscending = try await temporary.database.fetchItems(
+            filter: .all,
+            sort: .fileDateAscending
+        )
+        #expect(fileDateAscending.map(\.imageID) == [imageIDs[0], imageIDs[1], imageIDs[2]])
     }
 
     @Test("manual falls back to file name outside collections")

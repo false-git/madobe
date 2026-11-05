@@ -408,9 +408,19 @@ final class LibraryStore {
 
     var availableSortOrders: [LibrarySortOrder] {
         if case .collection = filter {
-            return [.manual, .fileName, .addedAt, .fileDate, .rating, .random]
+            return [
+                .manual, .fileName,
+                .addedAt, .addedAtAscending,
+                .fileDate, .fileDateAscending,
+                .rating, .random,
+            ]
         }
-        return [.fileName, .addedAt, .fileDate, .rating, .random]
+        return [
+            .fileName,
+            .addedAt, .addedAtAscending,
+            .fileDate, .fileDateAscending,
+            .rating, .random,
+        ]
     }
 
     /// Pickerのselectionバインディングから呼ばれる。選択値が戻らないよう同期更新する。

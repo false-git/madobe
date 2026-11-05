@@ -4,7 +4,7 @@
 - 前提：M4完了・mainへマージ済み（2026-11-04）。`M5` ブランチを作成済み。作業ツリーには未追跡の `spec-m5.md` と `release.sh` がある
 - 参考：`docs/PLAN-M2.md`（DB・走査）、`docs/PLAN-M3.md`（コレクション・設定）、`docs/PLAN-M4.md`（メタデータ・検索・FSEvents）、`docs/MEASURE-M4.md`（M4の実測と未確認項目）
 - 作成日：2026-11-05
-- 状態：計画（2026-11-05 承認済み、M5-1完了・M5-2承認待ち）
+- 状態：計画（2026-11-05 承認済み、M5-1・M5-2完了、M5-3承認待ち）
 
 ## 1. ゴールと受け入れ
 
@@ -64,7 +64,7 @@ M5の受け入れ（SPEC §12 M5）：
 | パージ後のキャッシュ | コミット後に sha256 の全サイズ（256/512）を削除し、メモリ上のサムネイル・デコード画像も該当分または全消去する | spec-m5 §6。DBとキャッシュの不一致を残さない |
 | FTS | `images` の DELETE トリガーで `images_fts` を同期する。パージSQLで直接FTSを触らない | 既存v3のトリガーを再利用 |
 | テスト | Swift Testing。既存146件を維持し、状態定義・修復・並び方向・Finder表示・パージを追加 | 既存構成に合わせる |
-| 計測 | `MadobeBench` に `--missing`、`--repair`、`--purge` を追加 | 実装と同じDBコードで測る |
+| 計測 | `MadobeBench` に `--sorts`、`--missing`、`--repair`、`--purge` を追加 | 実装と同じDBコードで測る |
 | ドキュメント | `docs/MEASURE-M5.md` を追加し、実測値と未確認項目を記録する | AGENTS.md §3 |
 
 ### 2.1 spec-m5との差分・読み替え
@@ -126,7 +126,7 @@ M4のDB（v3）には `app_state` がない。M5初回起動でv4を適用し、
 | `SidebarView` / `ContentView` | パージの入口、確認シート、件数更新 |
 | `ThumbnailDiskCache` / `ThumbnailStore` / `ImageCache` | sha256単位のキャッシュ削除を追加 |
 | `LibraryService` | 実在パス取得、修復、パージのAPIを追加 |
-| `Tools/library-benchmark.swift` | `--missing`、`--repair`、`--purge` を追加 |
+| `Tools/library-benchmark.swift` | `--sorts`、`--missing`、`--repair`、`--purge` を追加 |
 | `project.yml` | 追加依存なし。新規ファイルがアプリ・テスト・ベンチの対象に入ることを確認 |
 
 ### 4.4 既存挙動の変更点
@@ -638,7 +638,7 @@ ImageCache/   ImageCache.removeAll() / evict(identities:)
 Views/        SortMenu、LibraryGridView、ViewerWindow、SidebarView、
               ContentView、MissingPurgeSheet、ThumbnailCell
 Tests/        状態定義、修復、並び方向、Finder表示、パージ、v4移行
-Tools/        library-benchmark（--missing、--repair、--purge）
+Tools/        library-benchmark（--sorts、--missing、--repair、--purge）
 ```
 
 依存はM2〜M4と同じ `Views → Library → Database`、`Views → Thumbnail/ImageCache`。`FinderRevealPlan` と `MissingPurgePlanner` はSwiftUIに依存させない。`Database/` はファイルシステムに依存させず、存在確認は `Library/` 側で行う。
@@ -838,7 +838,7 @@ M5-1 missingの定義・表示・既存データ修復
 1. テスト用のデータルートとキャッシュルートを分離し、クリーンな状態から始める
 2. M4ブランチのビルドで21,622枚のv3 DBを作る（または既存のM4 DBをコピーする）
 3. M5ビルドでそのDBを開き、バックアップが作られ、v4が適用されること、件数が変わらないことを確認する
-4. `MadobeBench --missing` で代表選択・missingフィルタ・並び方向を測る
+4. `MadobeBench --sorts` で並び方向を、`--missing` で代表選択・missingフィルタを測る
 5. `MadobeBench --repair` で旧データ修復の時間を測る（合成ファイルと実ファイルの両方）
 6. `MadobeBench --purge` で候補取得・再確認・DB削除・キャッシュ削除を測る
 7. GUIでフォルダを登録解除し、画像が「すべて」に残り、「実体なし」に入らないことを確認する
@@ -898,7 +898,12 @@ open .build/Build/Products/Debug/Madobe.app
 xcodebuild -project Madobe.xcodeproj -scheme MadobeBench \
   -configuration Release -derivedDataPath .build build
 
-# 代表選択・missingフィルタ・並び方向
+# 並び方向
+MADOBE_DATA_ROOT=/tmp/madobe-m5-db \
+MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
+  .build/Build/Products/Release/MadobeBench --sorts
+
+# 代表選択・missingフィルタ
 MADOBE_DATA_ROOT=/tmp/madobe-m5-db \
 MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
   .build/Build/Products/Release/MadobeBench --missing 21622
@@ -974,10 +979,12 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
 
 2026-11-05：M5の仕様を `docs/SPEC.md` に反映し、本プランを作成。ユーザー承認済み。`release.sh` のRelease配置を安全側に修正。
 
-2026-11-05：M5-1完了。`Migrations` v4（`app_state`）と `v3OnlyMigrator`、`removeFolder` の `is_missing` 非変更、代表ファイル選択の実在優先・登録フォルダ優先・登録順、`LibraryItem.liveFileCount`、`MissingRepairEngine` / `MissingRepairCoordinator` とサイドバーの修復進捗、`isSourceAvailable` の整理を追加。v3→v4移行でバックアップを作成し、既存データを保持することを確認。`xcodebuild test` で153件成功。21,622件の合成DB（Release、3回）で「すべて」63.2／76.9／64.2ms（中央値64.2ms）、フォルダ63.8／63.9／63.9ms、実体なし2.7／2.6／2.6ms。v3→v4の `db open` はバックアップ・移行込み134.3ms（初回）、移行後の再オープン7.0ms／2.3ms。GUIでの登録解除後の表示、実データの修復、NAS未接続時の再試行はユーザー確認待ち。pushはユーザー確認待ち。
+2026-11-05：M5-1完了。`Migrations` v4（`app_state`）と `v3OnlyMigrator`、`removeFolder` の `is_missing` 非変更、代表ファイル選択の実在優先・登録フォルダ優先・登録順、`LibraryItem.liveFileCount`、`MissingRepairEngine` / `MissingRepairCoordinator` とサイドバーの修復進捗、`isSourceAvailable` の整理を追加。v3→v4移行でバックアップを作成し、既存データを保持することを確認。`xcodebuild test` で153件成功。21,622件の合成DB（Release、3回）で「すべて」63.2／76.9／64.2ms（中央値64.2ms）、フォルダ63.8／63.9／63.9ms、実体なし2.7／2.6／2.6ms。v3→v4の `db open` はバックアップ・移行込み134.3ms（初回）、移行後の再オープン7.0ms／2.3ms。GUIでの登録解除後の表示、実データの修復、NAS未接続時の再試行はユーザー確認待ち。push済み。
+
+2026-11-05：M5-2完了。`LibrarySortOrder` に `addedAtAscending` / `fileDateAscending` を追加し、既存の `addedAt` / `fileDate` は新しい順のまま残した。並び替えメニューのラベルを「追加日時（新しい順／古い順）」「ファイル日時（新しい順／古い順）」に変更。`MadobeBench --sorts` を追加。`xcodebuild test` で156件成功。21,622件の合成DB（Release、3回）の中央値は、追加日時（新しい順）61.5ms、追加日時（古い順）57.4ms、ファイル日時（新しい順）62.2ms、ファイル日時（古い順）61.5ms。既存の `addedAt` / `fileDate` の保存値が新しい順として復元されることをテストで確認。GUIのメニュー表示・並び替え操作はユーザー確認待ち。push済み。
 
 - [x] M5-1 missingの定義・表示・既存データ修復
-- [ ] M5-2 並び順の方向
+- [x] M5-2 並び順の方向
 - [ ] M5-3 Finderに表示
 - [ ] M5-4 実体なしのパージ
 - [ ] M5-5 受け入れ計測・仕上げ

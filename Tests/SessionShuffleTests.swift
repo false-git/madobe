@@ -108,6 +108,46 @@ struct SortPersistenceTests {
         try? store.database?.pool.close()
     }
 
+    @Test("ascending sort values and labels are available")
+    func ascendingSortValues() throws {
+        #expect(LibrarySortOrder(rawValue: "addedAt") == .addedAt)
+        #expect(LibrarySortOrder(rawValue: "addedAtAscending") == .addedAtAscending)
+        #expect(LibrarySortOrder(rawValue: "fileDate") == .fileDate)
+        #expect(LibrarySortOrder(rawValue: "fileDateAscending") == .fileDateAscending)
+
+        #expect(LibrarySortOrder.addedAt.label == "追加日時（新しい順）")
+        #expect(LibrarySortOrder.addedAtAscending.label == "追加日時（古い順）")
+        #expect(LibrarySortOrder.fileDate.label == "ファイル日時（新しい順）")
+        #expect(LibrarySortOrder.fileDateAscending.label == "ファイル日時（古い順）")
+    }
+
+    @Test("existing descending values are restored and ascending values persist")
+    @MainActor
+    func persistsAscendingSorts() throws {
+        let suiteName = "madobe-ascending-sort-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("addedAt", forKey: AppSettings.librarySortOrderKey)
+        let store = LibraryStore(databaseURL: nil, defaults: defaults)
+        #expect(store.sortOrder == .addedAt)
+
+        store.setSortOrder(.addedAtAscending)
+        #expect(store.sortOrder == .addedAtAscending)
+        #expect(
+            defaults.string(forKey: AppSettings.librarySortOrderKey)
+                == "addedAtAscending"
+        )
+
+        store.setSortOrder(.fileDateAscending)
+        #expect(store.sortOrder == .fileDateAscending)
+        #expect(store.availableSortOrders.contains(.addedAtAscending))
+        #expect(store.availableSortOrders.contains(.fileDateAscending))
+
+        let reopened = LibraryStore(databaseURL: nil, defaults: defaults)
+        #expect(reopened.sortOrder == .fileDateAscending)
+    }
+
     @Test("random sort keeps the same order within a session")
     @MainActor
     func randomSortIsStable() async throws {

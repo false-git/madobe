@@ -41,9 +41,13 @@ extension LibrarySortOrder {
         case .fileName:
             return "ファイル名"
         case .addedAt:
-            return "追加日時"
+            return "追加日時（新しい順）"
+        case .addedAtAscending:
+            return "追加日時（古い順）"
         case .fileDate:
-            return "ファイル日時"
+            return "ファイル日時（新しい順）"
+        case .fileDateAscending:
+            return "ファイル日時（古い順）"
         case .rating:
             return "★"
         case .random:

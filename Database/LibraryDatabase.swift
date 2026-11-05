@@ -878,8 +878,12 @@ final class LibraryDatabase: Sendable {
             return "COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .addedAt:
             return "i.added_at DESC, i.id DESC"
+        case .addedAtAscending:
+            return "i.added_at ASC, i.id ASC"
         case .fileDate:
             return "COALESCE(f.mtime, 0) DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
+        case .fileDateAscending:
+            return "COALESCE(f.mtime, 0) ASC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .rating:
             return "i.rating DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .random:

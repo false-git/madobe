@@ -18,6 +18,7 @@ struct LibraryBenchmark {
         var concurrency: Int?
         var allowsMassMissing = false
         var benchmarkFilters = false
+        var benchmarkSorts = false
         var enumerateOnly = false
         var collectionCount = 0
         var collectionSize = 0
@@ -185,6 +186,10 @@ struct LibraryBenchmark {
                 try await runFilterBenchmark(database)
             }
 
+            if options.benchmarkSorts {
+                try await runSortBenchmark(database)
+            }
+
             if options.collectionCount > 0 {
                 try await runCollectionBenchmark(
                     database,
@@ -246,6 +251,9 @@ struct LibraryBenchmark {
 
             case "--filters":
                 options.benchmarkFilters = true
+
+            case "--sorts":
+                options.benchmarkSorts = true
 
             case "--enumerate-only":
                 options.enumerateOnly = true
@@ -318,14 +326,16 @@ struct LibraryBenchmark {
             || options.migrateOnly
             || options.seedMetadataCount > 0
             || options.benchmarkMetadata
-            || options.benchmarkSearch else {
+            || options.benchmarkSearch
+            || options.benchmarkFilters
+            || options.benchmarkSorts else {
             throw BenchmarkError.noFolders
         }
         return options
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -354,6 +364,24 @@ struct LibraryBenchmark {
             let elapsed = milliseconds(start.duration(to: .now))
             let count = try await database.fetchCount(filter: entry.filter)
             print("filter \(entry.name): items=\(items.count) count=\(count) query=\(String(format: "%.1f", elapsed))ms")
+        }
+    }
+
+    private static func runSortBenchmark(_ database: LibraryDatabase) async throws {
+        let sorts: [(name: String, order: LibrarySortOrder)] = [
+            ("fileName", .fileName),
+            ("addedAtDesc", .addedAt),
+            ("addedAtAsc", .addedAtAscending),
+            ("fileDateDesc", .fileDate),
+            ("fileDateAsc", .fileDateAscending),
+            ("rating", .rating),
+        ]
+
+        for entry in sorts {
+            let start = ContinuousClock.now
+            let items = try await database.fetchItems(filter: .all, sort: entry.order)
+            let elapsed = milliseconds(start.duration(to: .now))
+            print("sort \(entry.name): items=\(items.count) query=\(String(format: "%.1f", elapsed))ms")
         }
     }
 
