@@ -46,6 +46,16 @@ enum AppSettings {
     static let gridCellWidthStep: Double = 24
     static let gridCellWidthKey = "gridCellWidth"
 
+    /// グリッドのトラックパッドスクロール倍率。
+    static let gridScrollMultiplierKey = "gridScrollMultiplier"
+    static let defaultGridScrollMultiplier: Double = 1.5
+    static let minGridScrollMultiplier: Double = 1.0
+    static let maxGridScrollMultiplier: Double = 4.0
+
+    static func clampGridScrollMultiplier(_ value: Double) -> Double {
+        min(max(value, minGridScrollMultiplier), maxGridScrollMultiplier)
+    }
+
     /// ライブラリ全体の並び順。
     static let librarySortOrderKey = "librarySortOrder"
     /// コレクションごとの並び順（キーはコレクションIDの文字列）。

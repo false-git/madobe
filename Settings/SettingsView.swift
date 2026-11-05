@@ -10,10 +10,20 @@ struct SettingsView: View {
     @AppStorage(AppSettings.slideshowShuffleKey)
     private var isShuffled = false
 
+    @AppStorage(AppSettings.gridScrollMultiplierKey)
+    private var gridScrollMultiplier: Double = AppSettings.defaultGridScrollMultiplier
+
     private var intervalBinding: Binding<Double> {
         Binding(
             get: { SlideshowSettings.clampInterval(intervalSeconds) },
             set: { intervalSeconds = SlideshowSettings.clampInterval($0) }
+        )
+    }
+
+    private var gridScrollMultiplierBinding: Binding<Double> {
+        Binding(
+            get: { AppSettings.clampGridScrollMultiplier(gridScrollMultiplier) },
+            set: { gridScrollMultiplier = AppSettings.clampGridScrollMultiplier($0) }
         )
     }
 
@@ -32,6 +42,17 @@ struct SettingsView: View {
                 }
 
                 Toggle("シャッフル", isOn: $isShuffled)
+            }
+
+            Section("グリッド") {
+                Stepper(
+                    value: gridScrollMultiplierBinding,
+                    in: AppSettings.minGridScrollMultiplier...AppSettings.maxGridScrollMultiplier,
+                    step: 0.1
+                ) {
+                    Text("スクロール量: \(gridScrollMultiplierBinding.wrappedValue, specifier: "%.1f")倍")
+                        .monospacedDigit()
+                }
             }
         }
         .formStyle(.grouped)
