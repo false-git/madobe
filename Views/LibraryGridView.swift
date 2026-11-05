@@ -4,6 +4,8 @@ import SwiftUI
 struct LibraryGridView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.displayScale) private var displayScale
+    @AppStorage(AppSettings.gridScrollMultiplierKey)
+    private var gridScrollMultiplier = AppSettings.defaultGridScrollMultiplier
 
     let onOpen: (LibraryItem) -> Void
 
@@ -86,6 +88,13 @@ struct LibraryGridView: View {
                         }
                     }
                     .padding(8)
+                    .background {
+                        GridScrollEventView(
+                            multiplier: AppSettings.clampGridScrollMultiplier(
+                                gridScrollMultiplier
+                            )
+                        )
+                    }
                 }
                 .onAppear {
                     columnCount = count
