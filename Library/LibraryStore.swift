@@ -857,6 +857,7 @@ final class LibraryStore {
             .all,
             .favorites,
             .ratingAtLeast(4),
+            .recentlyAdded,
             .recentlyViewed,
             .missing,
         ]
@@ -870,8 +871,6 @@ final class LibraryStore {
                 // サイドバーの件数は補助情報。失敗しても一覧は維持する。
             }
         }
-
-        result[.recentlyAdded] = result[.all]
 
         for folder in folders {
             guard let id = folder.id else { continue }
