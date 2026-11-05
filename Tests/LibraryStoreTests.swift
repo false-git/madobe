@@ -292,4 +292,48 @@ struct LibraryStoreTests {
 
         try? store.database?.pool.close()
     }
+
+    @Test("unregistering a folder keeps its images available")
+    @MainActor
+    func unregisteringFolderKeepsItemsAvailable() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-unregister-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderURL = directory.appending(path: "library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folder = try await database.addFolder(path: folderURL.path)
+        let folderID = try #require(folder.id)
+        let imageID = try await insertImage(database, sha256: "unregister-image")
+        _ = try await insertFile(
+            database,
+            imageID: imageID,
+            path: folderURL.appending(path: "a.png").path,
+            folderID: folderID
+        )
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+
+        let registered = try #require(store.folders.first)
+        await store.removeFolder(registered)
+
+        #expect(store.folders.isEmpty)
+        #expect(store.items.map(\.imageID) == [imageID])
+        #expect(store.items.first?.isMissing == false)
+        #expect(store.items.first?.sourceFolderID == nil)
+        #expect(store.count(for: .missing) == 0)
+        #expect(store.count(for: .all) == 1)
+
+        let item = try #require(store.items.first)
+        #expect(store.isSourceAvailable(item))
+        #expect(store.sourceURL(for: item) != nil)
+
+        try? store.database?.pool.close()
+    }
 }

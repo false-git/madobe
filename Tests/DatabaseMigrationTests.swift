@@ -21,6 +21,7 @@ struct DatabaseMigrationTests {
         #expect(Set(tables).isSuperset(of: [
             "folders", "images", "image_files", "tags", "image_tags",
             "collections", "collection_items", "grdb_migrations", "images_fts",
+            "app_state",
         ]))
 
         let indexes = try await temporary.database.pool.read { db in
@@ -72,7 +73,7 @@ struct DatabaseMigrationTests {
         let applied = try await temporary.database.pool.read { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
         }
-        #expect(applied == ["v1", "v2", "v3"])
+        #expect(applied == ["v1", "v2", "v3", "v4"])
     }
 
     @Test("WAL and foreign keys are enabled")
@@ -140,7 +141,7 @@ struct DatabaseMigrationTests {
         }
     }
 
-    @Test("removing a folder keeps images and marks its files missing")
+    @Test("removing a folder keeps images and their files live")
     func removeFolderKeepsImages() async throws {
         let temporary = try TemporaryLibrary()
         defer { temporary.cleanup() }
@@ -175,12 +176,18 @@ struct DatabaseMigrationTests {
             return (storedFolderID, isMissing)
         }
         #expect(values.0 == nil)
-        #expect(values.1 == 1)
+        #expect(values.1 == 0)
 
         let imageCount = try await temporary.database.pool.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM images WHERE id = ?", arguments: [imageID])
         }
         #expect(imageCount == 1)
+
+        let all = try await temporary.database.fetchItems(filter: .all)
+        #expect(all.map(\.sha256) == ["folder-remove"])
+        #expect(all.first?.isMissing == false)
+        #expect(all.first?.sourceFolderID == nil)
+        #expect(try await temporary.database.fetchCount(filter: .missing) == 0)
     }
 }
 

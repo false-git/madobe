@@ -25,4 +25,7 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
     /// 正常な走査で存在しなかった（確認済みの消失）。
     /// フォルダ未到達による「未確認」はM2-4で実行時状態として別に持つ。
     let isMissing: Bool
+
+    /// `image_files` のうち `is_missing = 0` の行数。Finder表示の分岐に使う。
+    let liveFileCount: Int
 }

@@ -34,6 +34,7 @@ struct LibraryDatabaseTests {
         #expect(items[0].sourcePath == livePath)
         #expect(items[0].sourceFolderID == folderID)
         #expect(items[0].isMissing == false)
+        #expect(items[0].liveFileCount == 1)
     }
 
     @Test("reports images with only missing files as missing")
@@ -224,6 +225,68 @@ struct LibraryDatabaseTests {
         let count = try await temporary.database.fetchCount(filter: .all)
         #expect(items.count == 1)
         #expect(items[0].imageID == imageID)
+        #expect(items[0].liveFileCount == 2)
         #expect(count == 1)
+    }
+
+    @Test("a registered live file is preferred over an unregistered live file")
+    func registeredFileIsPreferredOverUnregistered() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "folder-a")
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let imageID = try await insertImage(temporary.database, sha256: "registered-preference")
+
+        let unregisteredPath = temporary.directory
+            .appending(path: "outside/unregistered.png").path
+        let registeredPath = folderURL.appending(path: "registered.png").path
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: unregisteredPath,
+            folderID: nil
+        )
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: registeredPath,
+            folderID: folderID
+        )
+
+        let items = try await temporary.database.fetchItems(filter: .all)
+        #expect(items.count == 1)
+        #expect(items[0].sourcePath == registeredPath)
+        #expect(items[0].sourceFolderID == folderID)
+        #expect(items[0].liveFileCount == 2)
+    }
+
+    @Test("representative file follows folder registration order")
+    func representativeFollowsRegistrationOrder() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderAURL = try makeFolder(temporary, name: "folder-a")
+        let folderBURL = try makeFolder(temporary, name: "folder-b")
+        let folderAID = try await insertFolder(temporary.database, path: folderAURL.path)
+        let folderBID = try await insertFolder(temporary.database, path: folderBURL.path)
+        let imageID = try await insertImage(temporary.database, sha256: "registration-order")
+
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: folderBURL.appending(path: "b.png").path,
+            folderID: folderBID
+        )
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: folderAURL.appending(path: "a.png").path,
+            folderID: folderAID
+        )
+
+        let items = try await temporary.database.fetchItems(filter: .all)
+        #expect(items.count == 1)
+        #expect(items[0].sourceFolderID == folderAID)
     }
 }

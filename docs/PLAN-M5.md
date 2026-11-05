@@ -4,7 +4,7 @@
 - 前提：M4完了・mainへマージ済み（2026-11-04）。`M5` ブランチを作成済み。作業ツリーには未追跡の `spec-m5.md` と `release.sh` がある
 - 参考：`docs/PLAN-M2.md`（DB・走査）、`docs/PLAN-M3.md`（コレクション・設定）、`docs/PLAN-M4.md`（メタデータ・検索・FSEvents）、`docs/MEASURE-M4.md`（M4の実測と未確認項目）
 - 作成日：2026-11-05
-- 状態：計画（2026-11-05 承認済み、M5-1から実装開始）
+- 状態：計画（2026-11-05 承認済み、M5-1完了・M5-2承認待ち）
 
 ## 1. ゴールと受け入れ
 
@@ -972,9 +972,11 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
 
 ## 15. 進捗
 
-2026-11-05：M5の仕様を `docs/SPEC.md` に反映し、本プランを作成。ユーザー承認済み。`release.sh` のRelease配置を安全側に修正。実装はM5-1から未着手。
+2026-11-05：M5の仕様を `docs/SPEC.md` に反映し、本プランを作成。ユーザー承認済み。`release.sh` のRelease配置を安全側に修正。
 
-- [ ] M5-1 missingの定義・表示・既存データ修復
+2026-11-05：M5-1完了。`Migrations` v4（`app_state`）と `v3OnlyMigrator`、`removeFolder` の `is_missing` 非変更、代表ファイル選択の実在優先・登録フォルダ優先・登録順、`LibraryItem.liveFileCount`、`MissingRepairEngine` / `MissingRepairCoordinator` とサイドバーの修復進捗、`isSourceAvailable` の整理を追加。v3→v4移行でバックアップを作成し、既存データを保持することを確認。`xcodebuild test` で153件成功。21,622件の合成DB（Release、3回）で「すべて」63.2／76.9／64.2ms（中央値64.2ms）、フォルダ63.8／63.9／63.9ms、実体なし2.7／2.6／2.6ms。v3→v4の `db open` はバックアップ・移行込み134.3ms（初回）、移行後の再オープン7.0ms／2.3ms。GUIでの登録解除後の表示、実データの修復、NAS未接続時の再試行はユーザー確認待ち。pushはユーザー確認待ち。
+
+- [x] M5-1 missingの定義・表示・既存データ修復
 - [ ] M5-2 並び順の方向
 - [ ] M5-3 Finderに表示
 - [ ] M5-4 実体なしのパージ

@@ -50,6 +50,7 @@ final class LibraryStore {
     private(set) var lastScanSummary: ScanSummary?
     private(set) var isScanning = false
     private(set) var metadataBackfill: MetadataBackfillCoordinator?
+    private(set) var missingRepair: MissingRepairCoordinator?
     private var folderWatcher: FolderWatcher?
     private var watchScheduler: FolderWatchScheduler?
     private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
@@ -103,6 +104,7 @@ final class LibraryStore {
             self.database = database
             self.service = LibraryService(database: database)
             self.metadataBackfill = MetadataBackfillCoordinator(database: database)
+            self.missingRepair = MissingRepairCoordinator(database: database)
 
             let scheduler = FolderWatchScheduler { [weak self] folderID, changeSet in
                 self?.applyFolderChanges(folderID: folderID, changeSet: changeSet)
@@ -144,6 +146,7 @@ final class LibraryStore {
         await reloadItems()
         await refreshCounts()
         startMetadataBackfill()
+        startMissingRepair()
         refreshFolderWatchers()
     }
 
@@ -540,8 +543,10 @@ final class LibraryStore {
         return URL(fileURLWithPath: sourcePath, isDirectory: false)
     }
 
+    /// 実在行があり、その代表ファイルのフォルダが未登録または到達可能なら使える。
+    /// 画像単位の missing ではなく、実在行とフォルダの実行時状態で決める（SPEC §8.4）。
     func isSourceAvailable(_ item: LibraryItem) -> Bool {
-        guard !item.isMissing else { return false }
+        guard !item.isMissing, item.sourcePath != nil else { return false }
         guard let folderID = item.sourceFolderID else { return true }
         return !unreachableFolderIDs.contains(folderID)
     }
@@ -984,6 +989,18 @@ final class LibraryStore {
         guard let metadataBackfill else { return }
         metadataBackfill.updateReachableFolders(reachableFolderIDs)
         metadataBackfill.start()
+    }
+
+    private func startMissingRepair() {
+        guard let missingRepair else { return }
+        missingRepair.onRepaired = { [weak self] _ in
+            Task { [weak self] in
+                guard let self else { return }
+                await self.reloadItems()
+                await self.refreshCounts()
+            }
+        }
+        missingRepair.start()
     }
 
     func refreshReachability() async {

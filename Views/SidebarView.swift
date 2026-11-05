@@ -71,6 +71,7 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
+                missingRepairStatus
                 backfillStatus
                 scanStatus
             }
@@ -257,6 +258,28 @@ struct SidebarView: View {
             Button("削除", role: .destructive) {
                 collectionToDelete = collection
             }
+        }
+    }
+
+    @ViewBuilder
+    private var missingRepairStatus: some View {
+        if let repair = library.missingRepair,
+           case .running(let checked, let repaired) = repair.state {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(repaired > 0
+                        ? "実体なしを確認中: \(checked)件 / \(repaired)件を修復"
+                        : "実体なしを確認中: \(checked)件")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                    Spacer()
+                }
+            }
+            .padding(10)
+            .background(.bar)
         }
     }
 
