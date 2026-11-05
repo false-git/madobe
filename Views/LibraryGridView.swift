@@ -141,6 +141,10 @@ struct LibraryGridView: View {
             }
         }
         .contextMenu {
+            FinderRevealMenuItem(action: finderRevealAction(for: item))
+
+            Divider()
+
             if library.targetCollection != nil {
                 Button("追加先に追加") {
                     addSelectionToTarget(item)
@@ -205,6 +209,17 @@ struct LibraryGridView: View {
         if !library.selectedImageIDs.contains(item.imageID) {
             library.select(item)
         }
+    }
+
+    private func finderRevealAction(for item: LibraryItem) -> FinderRevealAction {
+        let imageIDs: [Int64]
+        if library.selectedImageIDs.contains(item.imageID) {
+            let selected = library.orderedSelectionIDs
+            imageIDs = selected.isEmpty ? [item.imageID] : selected
+        } else {
+            imageIDs = [item.imageID]
+        }
+        return library.finderRevealAction(for: imageIDs)
     }
 
     private func presentCollectionPicker(for item: LibraryItem) {

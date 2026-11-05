@@ -60,6 +60,11 @@ struct ViewerWindow: View {
         return library.items.first(where: { $0.id == currentImageID })
     }
 
+    private var finderRevealAction: FinderRevealAction {
+        guard let currentImageID = viewer.currentImageID else { return .disabled }
+        return library.finderRevealAction(for: [currentImageID])
+    }
+
     private struct LoadRequest: Equatable {
         let imageID: Int64?
         let identity: String
@@ -99,6 +104,9 @@ struct ViewerWindow: View {
                 content(size: proxy.size)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contextMenu {
+                FinderRevealMenuItem(action: finderRevealAction)
+            }
             .background {
                 WindowFullScreenObserver(isFullScreen: $isFullScreen)
             }

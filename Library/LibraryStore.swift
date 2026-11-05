@@ -63,6 +63,9 @@ final class LibraryStore {
     private var countsGeneration = 0
     private var searchTask: Task<Void, Never>?
     private var feedbackClearTask: Task<Void, Never>?
+    private var liveFilePaths: [Int64: [String]] = [:]
+    private var liveFilePathsTask: Task<Void, Never>?
+    private var liveFilePathsGeneration = 0
 
     var cellWidth: Double {
         didSet {
@@ -594,6 +597,7 @@ final class LibraryStore {
                 ? sessionShuffle.shuffled(fetched)
                 : fetched
             items = ordered
+            scheduleLiveFilePathsPrefetch(for: ordered)
             pruneSelection(using: ordered)
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
@@ -616,6 +620,47 @@ final class LibraryStore {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// 代表ファイルが複数ある画像だけ、Finder表示用の実在パスを先読みする。
+    private func scheduleLiveFilePathsPrefetch(for items: [LibraryItem]) {
+        let imageIDs = items
+            .filter { $0.liveFileCount > 1 }
+            .map(\.imageID)
+        let limitedIDs = Array(imageIDs.prefix(128))
+
+        liveFilePathsTask?.cancel()
+        liveFilePathsGeneration += 1
+        let generation = liveFilePathsGeneration
+
+        let idSet = Set(limitedIDs)
+        liveFilePaths = liveFilePaths.filter { idSet.contains($0.key) }
+
+        guard !limitedIDs.isEmpty, let service else { return }
+
+        liveFilePathsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = (try? await service.fetchLiveFilePaths(
+                imageIDs: limitedIDs
+            )) ?? [:]
+            guard !Task.isCancelled,
+                  generation == self.liveFilePathsGeneration else {
+                return
+            }
+            self.liveFilePaths = fetched
+        }
+    }
+
+    /// Finder表示のメニュー構造を組み立てる。
+    func finderRevealAction(for imageIDs: [Int64]) -> FinderRevealAction {
+        let itemsByID = Dictionary(
+            uniqueKeysWithValues: items.map { ($0.imageID, $0) }
+        )
+        return FinderRevealPlan.make(
+            targetImageIDs: imageIDs,
+            itemsByID: itemsByID,
+            livePathsByImageID: liveFilePaths
+        )
     }
 
     func refreshTags() async {

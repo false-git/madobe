@@ -26,6 +26,10 @@ actor LibraryService {
         try await database.fetchCount(query: query)
     }
 
+    func fetchLiveFilePaths(imageIDs: [Int64]) async throws -> [Int64: [String]] {
+        try await database.fetchLiveFilePaths(imageIDs: imageIDs)
+    }
+
     func fetchCount(filter: LibraryFilter) async throws -> Int {
         try await database.fetchCount(filter: filter)
     }
