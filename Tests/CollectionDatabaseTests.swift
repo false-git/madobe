@@ -369,24 +369,30 @@ struct LibrarySortOrderTests {
         let temporary = try TemporaryLibrary()
         defer { temporary.cleanup() }
 
+        let referenceDate = Date(timeIntervalSince1970: 1_800_000_000)
         let old = try await insertImage(
             temporary.database,
             sha256: "recent-old",
             rating: 5,
-            addedAt: "2026-01-01T00:00:00.000Z"
+            addedAt: ISO8601Timestamp.string(
+                from: referenceDate.addingTimeInterval(-3 * 24 * 3600)
+            )
         )
         _ = try await insertFile(temporary.database, imageID: old, path: "/tmp/madobe-recent/a.png")
         let new = try await insertImage(
             temporary.database,
             sha256: "recent-new",
             rating: 0,
-            addedAt: "2026-02-01T00:00:00.000Z"
+            addedAt: ISO8601Timestamp.string(
+                from: referenceDate.addingTimeInterval(-1 * 24 * 3600)
+            )
         )
         _ = try await insertFile(temporary.database, imageID: new, path: "/tmp/madobe-recent/b.png")
 
         let items = try await temporary.database.fetchItems(
             filter: .recentlyAdded,
-            sort: .rating
+            sort: .rating,
+            referenceDate: referenceDate
         )
         #expect(items.map(\.sha256) == ["recent-new", "recent-old"])
     }

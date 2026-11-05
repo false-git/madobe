@@ -32,6 +32,7 @@ struct LibraryDatabaseTests {
         let items = try await temporary.database.fetchItems(filter: .all)
         #expect(items.count == 1)
         #expect(items[0].sourcePath == livePath)
+        #expect(items[0].sourceFileName == "b-live.png")
         #expect(items[0].sourceFolderID == folderID)
         #expect(items[0].isMissing == false)
         #expect(items[0].liveFileCount == 1)
@@ -78,12 +79,26 @@ struct LibraryDatabaseTests {
         let folderAID = try await insertFolder(temporary.database, path: folderAURL.path)
         let folderBID = try await insertFolder(temporary.database, path: folderBURL.path)
 
+        let referenceDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let favoriteAddedAt = ISO8601Timestamp.string(
+            from: referenceDate.addingTimeInterval(-3 * 3600)
+        )
+        let regularAddedAt = ISO8601Timestamp.string(
+            from: referenceDate.addingTimeInterval(-2 * 3600)
+        )
+        let missingAddedAt = ISO8601Timestamp.string(
+            from: referenceDate.addingTimeInterval(-1 * 3600)
+        )
+        let regularViewedAt = ISO8601Timestamp.string(
+            from: referenceDate.addingTimeInterval(-30 * 60)
+        )
+
         let favoriteID = try await insertImage(
             temporary.database,
             sha256: "favorite",
             rating: 5,
             isFavorite: true,
-            addedAt: "2026-01-01T00:00:00.000Z"
+            addedAt: favoriteAddedAt
         )
         _ = try await insertFile(
             temporary.database,
@@ -96,8 +111,8 @@ struct LibraryDatabaseTests {
             temporary.database,
             sha256: "regular",
             rating: 2,
-            addedAt: "2026-02-01T00:00:00.000Z",
-            lastViewedAt: "2026-03-01T00:00:00.000Z"
+            addedAt: regularAddedAt,
+            lastViewedAt: regularViewedAt
         )
         _ = try await insertFile(
             temporary.database,
@@ -110,7 +125,7 @@ struct LibraryDatabaseTests {
             temporary.database,
             sha256: "missing",
             rating: 0,
-            addedAt: "2026-03-01T00:00:00.000Z"
+            addedAt: missingAddedAt
         )
         _ = try await insertFile(
             temporary.database,
@@ -123,34 +138,80 @@ struct LibraryDatabaseTests {
         let tagID = try await insertTag(temporary.database, name: "portrait")
         try await attachTag(temporary.database, imageID: favoriteID, tagID: tagID)
 
-        let favorites = try await temporary.database.fetchItems(filter: .favorites)
+        let favorites = try await temporary.database.fetchItems(
+            filter: .favorites,
+            referenceDate: referenceDate
+        )
         #expect(favorites.map(\.sha256) == ["favorite"])
 
-        let rating = try await temporary.database.fetchItems(filter: .ratingAtLeast(4))
+        let rating = try await temporary.database.fetchItems(
+            filter: .ratingAtLeast(4),
+            referenceDate: referenceDate
+        )
         #expect(rating.map(\.sha256) == ["favorite"])
 
-        let missing = try await temporary.database.fetchItems(filter: .missing)
+        let missing = try await temporary.database.fetchItems(
+            filter: .missing,
+            referenceDate: referenceDate
+        )
         #expect(missing.map(\.sha256) == ["missing"])
 
-        let folderA = try await temporary.database.fetchItems(filter: .folder(folderAID))
+        let folderA = try await temporary.database.fetchItems(
+            filter: .folder(folderAID),
+            referenceDate: referenceDate
+        )
         #expect(folderA.map(\.sha256) == ["favorite"])
 
-        let tagged = try await temporary.database.fetchItems(filter: .tag(tagID))
+        let tagged = try await temporary.database.fetchItems(
+            filter: .tag(tagID),
+            referenceDate: referenceDate
+        )
         #expect(tagged.map(\.sha256) == ["favorite"])
 
-        let recentlyViewed = try await temporary.database.fetchItems(filter: .recentlyViewed)
+        let recentlyViewed = try await temporary.database.fetchItems(
+            filter: .recentlyViewed,
+            referenceDate: referenceDate
+        )
         #expect(recentlyViewed.map(\.sha256) == ["regular"])
 
-        let recentlyAdded = try await temporary.database.fetchItems(filter: .recentlyAdded)
+        let recentlyAdded = try await temporary.database.fetchItems(
+            filter: .recentlyAdded,
+            referenceDate: referenceDate
+        )
         #expect(recentlyAdded.map(\.sha256) == ["missing", "regular", "favorite"])
 
-        let allCount = try await temporary.database.fetchCount(filter: .all)
-        let favoriteCount = try await temporary.database.fetchCount(filter: .favorites)
-        let ratingCount = try await temporary.database.fetchCount(filter: .ratingAtLeast(4))
-        let missingCount = try await temporary.database.fetchCount(filter: .missing)
-        let folderACount = try await temporary.database.fetchCount(filter: .folder(folderAID))
-        let tagCount = try await temporary.database.fetchCount(filter: .tag(tagID))
-        let recentlyViewedCount = try await temporary.database.fetchCount(filter: .recentlyViewed)
+        let allCount = try await temporary.database.fetchCount(
+            filter: .all,
+            referenceDate: referenceDate
+        )
+        let favoriteCount = try await temporary.database.fetchCount(
+            filter: .favorites,
+            referenceDate: referenceDate
+        )
+        let ratingCount = try await temporary.database.fetchCount(
+            filter: .ratingAtLeast(4),
+            referenceDate: referenceDate
+        )
+        let missingCount = try await temporary.database.fetchCount(
+            filter: .missing,
+            referenceDate: referenceDate
+        )
+        let folderACount = try await temporary.database.fetchCount(
+            filter: .folder(folderAID),
+            referenceDate: referenceDate
+        )
+        let tagCount = try await temporary.database.fetchCount(
+            filter: .tag(tagID),
+            referenceDate: referenceDate
+        )
+        let recentlyViewedCount = try await temporary.database.fetchCount(
+            filter: .recentlyViewed,
+            referenceDate: referenceDate
+        )
+        let recentlyAddedCount = try await temporary.database.fetchCount(
+            filter: .recentlyAdded,
+            referenceDate: referenceDate
+        )
 
         #expect(allCount == 3)
         #expect(favoriteCount == 1)
@@ -159,6 +220,7 @@ struct LibraryDatabaseTests {
         #expect(folderACount == 1)
         #expect(tagCount == 1)
         #expect(recentlyViewedCount == 1)
+        #expect(recentlyAddedCount == 3)
     }
 
     @Test("folder filter prefers a file inside that folder")

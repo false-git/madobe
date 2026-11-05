@@ -650,9 +650,10 @@ final class LibraryDatabase: Sendable {
 
     func fetchItems(
         query: LibraryQuery,
-        sort: LibrarySortOrder = .fileName
+        sort: LibrarySortOrder = .fileName,
+        referenceDate: Date = Date()
     ) async throws -> [LibraryItem] {
-        let parts = Self.queryParts(query)
+        let parts = Self.queryParts(query, referenceDate: referenceDate)
         var values: [(any DatabaseValueConvertible)?] = [
             Self.preferredFolderID(for: query.filter) ?? -1,
         ]
@@ -660,6 +661,7 @@ final class LibraryDatabase: Sendable {
         let fromSQL = parts.fromSQL
         let whereSQL = parts.whereSQL
         let orderSQL = Self.orderSQL(filter: query.filter, sort: sort)
+        let limitSQL = Self.limitSQL(for: query.filter)
         let arguments = QueryArguments(values: values)
 
         return try await pool.read { db in
@@ -677,6 +679,7 @@ final class LibraryDatabase: Sendable {
               i.view_count,
               f.id AS file_id,
               f.path AS file_path,
+              f.file_name AS file_name,
               f.folder_id AS folder_id,
               f.size AS file_size,
               f.mtime AS file_mtime,
@@ -699,6 +702,7 @@ final class LibraryDatabase: Sendable {
             )
             WHERE \(whereSQL)
             ORDER BY \(orderSQL)
+            \(limitSQL)
             """
 
             let rows = try Row.fetchAll(
@@ -713,28 +717,60 @@ final class LibraryDatabase: Sendable {
     /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
     func fetchItems(
         filter: LibraryFilter,
-        sort: LibrarySortOrder = .fileName
+        sort: LibrarySortOrder = .fileName,
+        referenceDate: Date = Date()
     ) async throws -> [LibraryItem] {
-        try await fetchItems(query: LibraryQuery(filter: filter), sort: sort)
+        try await fetchItems(
+            query: LibraryQuery(filter: filter),
+            sort: sort,
+            referenceDate: referenceDate
+        )
     }
 
-    func fetchCount(query: LibraryQuery) async throws -> Int {
-        let parts = Self.queryParts(query)
+    func fetchCount(
+        query: LibraryQuery,
+        referenceDate: Date = Date()
+    ) async throws -> Int {
+        let parts = Self.queryParts(query, referenceDate: referenceDate)
         let fromSQL = parts.fromSQL
         let whereSQL = parts.whereSQL
         let arguments = QueryArguments(values: parts.arguments)
+        let limitSQL = Self.limitSQL(for: query.filter)
+
         return try await pool.read { db in
-            try Int.fetchOne(
+            let sql: String
+            if limitSQL.isEmpty {
+                sql = "SELECT COUNT(*) FROM \(fromSQL) WHERE \(whereSQL)"
+            } else {
+                let orderSQL = Self.orderSQL(filter: query.filter, sort: .fileName)
+                sql = """
+                    SELECT COUNT(*)
+                    FROM (
+                      SELECT i.id
+                      FROM \(fromSQL)
+                      WHERE \(whereSQL)
+                      ORDER BY \(orderSQL)
+                      \(limitSQL)
+                    )
+                    """
+            }
+            return try Int.fetchOne(
                 db,
-                sql: "SELECT COUNT(*) FROM \(fromSQL) WHERE \(whereSQL)",
+                sql: sql,
                 arguments: StatementArguments(arguments.values)
             ) ?? 0
         }
     }
 
     /// 既存の呼び出しとの互換用。検索条件なしのクエリとして扱う。
-    func fetchCount(filter: LibraryFilter) async throws -> Int {
-        try await fetchCount(query: LibraryQuery(filter: filter))
+    func fetchCount(
+        filter: LibraryFilter,
+        referenceDate: Date = Date()
+    ) async throws -> Int {
+        try await fetchCount(
+            query: LibraryQuery(filter: filter),
+            referenceDate: referenceDate
+        )
     }
 
     func fetchModels() async throws -> [String] {
@@ -810,12 +846,26 @@ final class LibraryDatabase: Sendable {
         let values: [(any DatabaseValueConvertible)?]
     }
 
-    private static func queryParts(_ query: LibraryQuery) -> QueryParts {
+    private static func queryParts(
+        _ query: LibraryQuery,
+        referenceDate: Date
+    ) -> QueryParts {
         let (baseFrom, filterClause, filterArguments) = filterSQL(query.filter)
         var fromSQL = baseFrom
         var clauses = [filterClause]
         var arguments: [(any DatabaseValueConvertible)?] = filterArguments.map {
             $0 as (any DatabaseValueConvertible)?
+        }
+
+        switch query.filter {
+        case .recentlyAdded:
+            clauses[0] = "i.added_at >= ?"
+            arguments.append(recentCutoff(referenceDate))
+        case .recentlyViewed:
+            clauses[0] = "i.last_viewed_at IS NOT NULL AND i.last_viewed_at >= ?"
+            arguments.append(recentCutoff(referenceDate))
+        default:
+            break
         }
 
         if let ftsQuery = FTSQueryBuilder.make(query.normalizedSearchText) {
@@ -857,6 +907,21 @@ final class LibraryDatabase: Sendable {
             whereSQL: clauses.joined(separator: " AND "),
             arguments: arguments
         )
+    }
+
+    private static func recentCutoff(_ referenceDate: Date) -> String {
+        ISO8601Timestamp.string(
+            from: referenceDate.addingTimeInterval(-RecentFilterLimits.window)
+        )
+    }
+
+    private static func limitSQL(for filter: LibraryFilter) -> String {
+        switch filter {
+        case .recentlyAdded, .recentlyViewed:
+            return "LIMIT \(RecentFilterLimits.limit)"
+        default:
+            return ""
+        }
     }
 
     private static func orderSQL(filter: LibraryFilter, sort: LibrarySortOrder) -> String {
@@ -905,6 +970,7 @@ final class LibraryDatabase: Sendable {
         let viewCount: Int = row["view_count"]
         let fileID: Int64? = row["file_id"]
         let filePath: String? = row["file_path"]
+        let fileName: String? = row["file_name"]
         let folderID: Int64? = row["folder_id"]
         let fileSize: Int64? = row["file_size"]
         let fileMTime: Double? = row["file_mtime"]
@@ -924,6 +990,7 @@ final class LibraryDatabase: Sendable {
             viewCount: viewCount,
             sourceFileID: fileID,
             sourcePath: filePath,
+            sourceFileName: fileName,
             sourceFolderID: folderID,
             sourceSize: fileSize,
             sourceMTime: fileMTime,

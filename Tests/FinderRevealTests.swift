@@ -155,6 +155,7 @@ private func makeItem(
         viewCount: 0,
         sourceFileID: 1,
         sourcePath: path,
+        sourceFileName: path.map { ($0 as NSString).lastPathComponent },
         sourceFolderID: nil,
         sourceSize: 100,
         sourceMTime: 100,

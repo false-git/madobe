@@ -21,6 +21,8 @@ final class LibraryStore {
     private var librarySortOrder: LibrarySortOrder
     private var collectionSortOrders: [Int64: LibrarySortOrder]
     private(set) var items: [LibraryItem] = []
+    /// Finder表示のメニュー構築で使う。`items` の並び替えや評価変更では更新不要。
+    private var itemsByID: [Int64: LibraryItem] = [:]
     private(set) var folders: [FolderRecord] = []
     private(set) var collections: [CollectionRecord] = []
     private(set) var tags: [TagRecord] = []
@@ -656,6 +658,9 @@ final class LibraryStore {
                 ? sessionShuffle.shuffled(fetched)
                 : fetched
             items = ordered
+            itemsByID = Dictionary(
+                uniqueKeysWithValues: ordered.map { ($0.imageID, $0) }
+            )
             scheduleLiveFilePathsPrefetch(for: ordered)
             pruneSelection(using: ordered)
         } catch is CancellationError {
@@ -712,10 +717,7 @@ final class LibraryStore {
 
     /// Finder表示のメニュー構造を組み立てる。
     func finderRevealAction(for imageIDs: [Int64]) -> FinderRevealAction {
-        let itemsByID = Dictionary(
-            uniqueKeysWithValues: items.map { ($0.imageID, $0) }
-        )
-        return FinderRevealPlan.make(
+        FinderRevealPlan.make(
             targetImageIDs: imageIDs,
             itemsByID: itemsByID,
             livePathsByImageID: liveFilePaths
@@ -857,6 +859,7 @@ final class LibraryStore {
             .all,
             .favorites,
             .ratingAtLeast(4),
+            .recentlyAdded,
             .recentlyViewed,
             .missing,
         ]
@@ -870,8 +873,6 @@ final class LibraryStore {
                 // サイドバーの件数は補助情報。失敗しても一覧は維持する。
             }
         }
-
-        result[.recentlyAdded] = result[.all]
 
         for folder in folders {
             guard let id = folder.id else { continue }

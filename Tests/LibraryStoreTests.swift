@@ -293,6 +293,54 @@ struct LibraryStoreTests {
         try? store.database?.pool.close()
     }
 
+    @Test("sidebar recents use the 7-day window and 200-item limit")
+    @MainActor
+    func sidebarRecentLimits() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-recents-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let database = try LibraryDatabase(url: databaseURL)
+        let now = Date()
+        let old = ISO8601Timestamp.string(
+            from: now.addingTimeInterval(-RecentFilterLimits.window - 1)
+        )
+        let recent = ISO8601Timestamp.string(from: now)
+
+        for index in 0...200 {
+            _ = try await insertImage(
+                database,
+                sha256: String(format: "store-recent-%03d", index),
+                addedAt: recent,
+                lastViewedAt: recent
+            )
+        }
+        _ = try await insertImage(
+            database,
+            sha256: "store-recent-old",
+            addedAt: old,
+            lastViewedAt: old
+        )
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        defer { try? store.database?.pool.close() }
+
+        #expect(store.count(for: .recentlyAdded) == 200)
+        #expect(store.count(for: .recentlyViewed) == 200)
+
+        store.filter = .recentlyAdded
+        await store.reloadItems()
+        #expect(store.items.count == 200)
+
+        store.filter = .recentlyViewed
+        await store.reloadItems()
+        #expect(store.items.count == 200)
+    }
+
     @Test("sidebar counts cover folders, tags, and collections after start")
     @MainActor
     func sidebarCountsCoverAllSections() async throws {
@@ -313,8 +361,17 @@ struct LibraryStoreTests {
         let folderAID = try #require(folderA.id)
         let folderBID = try #require(folderB.id)
 
-        let firstImage = try await insertImage(database, sha256: "counts-a")
-        let secondImage = try await insertImage(database, sha256: "counts-b")
+        let recentAddedAt = ISO8601Timestamp.string(from: Date())
+        let firstImage = try await insertImage(
+            database,
+            sha256: "counts-a",
+            addedAt: recentAddedAt
+        )
+        let secondImage = try await insertImage(
+            database,
+            sha256: "counts-b",
+            addedAt: recentAddedAt
+        )
         _ = try await insertFile(
             database,
             imageID: firstImage,
