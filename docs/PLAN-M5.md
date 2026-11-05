@@ -1110,6 +1110,8 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m5-cache \
 
 2026-11-05：M5-4完了。ビューアのデコード失敗時に、登録フォルダのルート到達と対象ファイルの不在を確認できた場合だけ、そのファイル行を missing にする `confirmMissingFromViewer` を追加。親ディレクトリが無い場合もルート到達時は対象にし、NAS未マウント相当のルート欠落・実ファイルありのデコード失敗・未登録ファイルは対象外にした。複数実体では失敗した代表だけを missing にして、別の実在行へ再表示する。`xcodebuild test` で171件成功。missing確認の単体時間計測は未実施。GUIでビューアからmissingへ移る動作、NAS未マウント時の非変更、複数実体の再表示はユーザー確認待ち。push済み。
 
+2026-11-05：ビューア起点のmissing確定後にサイドバー件数が一部0になる問題を修正。原因は、`ViewerWindow` の `.task` が missing 化後の再読込でキャンセルされ、`refreshCounts` が `CancellationError` を通常のエラーとして握りつぶしたまま、フォルダ・タグ・コレクションを集計する前の部分的な `counts` を代入していたこと。`refreshCounts` はキャンセル時に代入せずに戻るようにし、ビューアからの missing 確定と件数更新はビューアのタスクから切り離して実行するよう変更。`xcodebuild test` で172件成功。ユーザー確認待ち。push済み。
+
 - [x] M5-1 missingの定義・表示・既存データ修復
 - [x] M5-2 並び順の方向
 - [x] M5-3 Finderに表示

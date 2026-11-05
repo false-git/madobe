@@ -741,6 +741,7 @@ final class LibraryStore {
 
     func refreshCounts() async {
         guard let service else { return }
+        guard !Task.isCancelled else { return }
 
         countsGeneration += 1
         let generation = countsGeneration
@@ -756,6 +757,8 @@ final class LibraryStore {
         for filter in fixedFilters {
             do {
                 result[filter] = try await service.fetchCount(filter: filter)
+            } catch is CancellationError {
+                return
             } catch {
                 // サイドバーの件数は補助情報。失敗しても一覧は維持する。
             }
@@ -767,6 +770,8 @@ final class LibraryStore {
             guard let id = folder.id else { continue }
             do {
                 result[.folder(id)] = try await service.fetchCount(filter: .folder(id))
+            } catch is CancellationError {
+                return
             } catch {
                 // 同上
             }
@@ -776,12 +781,15 @@ final class LibraryStore {
             guard let id = tag.id else { continue }
             do {
                 result[.tag(id)] = try await service.fetchCount(filter: .tag(id))
+            } catch is CancellationError {
+                return
             } catch {
                 // 同上
             }
         }
 
         if !collections.isEmpty {
+            guard !Task.isCancelled else { return }
             let collectionCounts = (try? await service.fetchCollectionCounts()) ?? [:]
             for collection in collections {
                 guard let id = collection.id else { continue }
@@ -789,7 +797,7 @@ final class LibraryStore {
             }
         }
 
-        guard generation == countsGeneration else { return }
+        guard !Task.isCancelled, generation == countsGeneration else { return }
         counts = result
     }
 

@@ -487,11 +487,10 @@ struct ViewerWindow: View {
 
             if viewer.currentImageID == item.imageID,
                library.isSourceAvailable(item) {
-                let didMarkMissing = await library.confirmMissingFromViewer(item: item)
-                if didMarkMissing {
-                    isLoading = false
-                    finishNavigationMeasurement(item: item)
-                    return
+                // 再読込でこのtaskがキャンセルされても、missing確定と件数更新を
+                // 途中で止めないよう、ビューアのtaskから切り離して実行する。
+                Task { @MainActor in
+                    _ = await library.confirmMissingFromViewer(item: item)
                 }
             }
         }
