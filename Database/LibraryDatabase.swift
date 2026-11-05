@@ -679,6 +679,7 @@ final class LibraryDatabase: Sendable {
               i.view_count,
               f.id AS file_id,
               f.path AS file_path,
+              f.file_name AS file_name,
               f.folder_id AS folder_id,
               f.size AS file_size,
               f.mtime AS file_mtime,
@@ -969,6 +970,7 @@ final class LibraryDatabase: Sendable {
         let viewCount: Int = row["view_count"]
         let fileID: Int64? = row["file_id"]
         let filePath: String? = row["file_path"]
+        let fileName: String? = row["file_name"]
         let folderID: Int64? = row["folder_id"]
         let fileSize: Int64? = row["file_size"]
         let fileMTime: Double? = row["file_mtime"]
@@ -988,6 +990,7 @@ final class LibraryDatabase: Sendable {
             viewCount: viewCount,
             sourceFileID: fileID,
             sourcePath: filePath,
+            sourceFileName: fileName,
             sourceFolderID: folderID,
             sourceSize: fileSize,
             sourceMTime: fileMTime,

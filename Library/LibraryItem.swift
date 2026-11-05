@@ -18,6 +18,8 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
     /// 代表ファイル。生きたファイルがなければmissing行、実体がなければnil。
     let sourceFileID: Int64?
     let sourcePath: String?
+    /// DBに保存されたファイル名。help表示でパスを再解析しないために使う。
+    let sourceFileName: String?
     let sourceFolderID: Int64?
     let sourceSize: Int64?
     let sourceMTime: Double?

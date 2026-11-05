@@ -183,7 +183,7 @@ struct ThumbnailCell: View {
 
     private var helpText: String {
         var lines = [
-            item.sourcePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "実体なし",
+            item.sourceFileName ?? "実体なし",
             "\(item.width) × \(item.height)",
         ]
         if item.isMissing {

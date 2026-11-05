@@ -32,6 +32,7 @@ struct LibraryDatabaseTests {
         let items = try await temporary.database.fetchItems(filter: .all)
         #expect(items.count == 1)
         #expect(items[0].sourcePath == livePath)
+        #expect(items[0].sourceFileName == "b-live.png")
         #expect(items[0].sourceFolderID == folderID)
         #expect(items[0].isMissing == false)
         #expect(items[0].liveFileCount == 1)
