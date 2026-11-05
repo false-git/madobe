@@ -50,7 +50,7 @@ enum AppSettings {
     static let gridScrollMultiplierKey = "gridScrollMultiplier"
     static let defaultGridScrollMultiplier: Double = 1.5
     static let minGridScrollMultiplier: Double = 1.0
-    static let maxGridScrollMultiplier: Double = 3.0
+    static let maxGridScrollMultiplier: Double = 4.0
 
     static func clampGridScrollMultiplier(_ value: Double) -> Double {
         min(max(value, minGridScrollMultiplier), maxGridScrollMultiplier)

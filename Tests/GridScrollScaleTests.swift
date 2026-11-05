@@ -59,7 +59,8 @@ struct GridScrollScaleTests {
     func clampsMultiplier() throws {
         let event = try makeScrollEvent(precise: true, deltaY: -10)
         #expect(GridScrollScale.multiplier(for: event, configured: 0.5) == 1.0)
-        #expect(GridScrollScale.multiplier(for: event, configured: 4.0) == 3.0)
+        #expect(GridScrollScale.multiplier(for: event, configured: 4.0) == 4.0)
+        #expect(GridScrollScale.multiplier(for: event, configured: 5.0) == 4.0)
     }
 }
 
