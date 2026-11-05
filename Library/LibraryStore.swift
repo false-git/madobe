@@ -51,6 +51,7 @@ final class LibraryStore {
     private(set) var isScanning = false
     private(set) var metadataBackfill: MetadataBackfillCoordinator?
     private(set) var missingRepair: MissingRepairCoordinator?
+    private(set) var purgeState: MissingPurgeState = .idle
     private var folderWatcher: FolderWatcher?
     private var watchScheduler: FolderWatchScheduler?
     private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
@@ -594,7 +595,8 @@ final class LibraryStore {
 
             // 登録フォルダのルートが無い場合はNAS未マウントの可能性があるため触らない。
             guard FileManager.default.fileExists(atPath: rootPath, isDirectory: &isDirectory),
-                  isDirectory.boolValue else {
+                  isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: rootPath) else {
                 return false
             }
 
@@ -718,6 +720,111 @@ final class LibraryStore {
             itemsByID: itemsByID,
             livePathsByImageID: liveFilePaths
         )
+    }
+
+    // MARK: - Missing purge
+
+    var isPurgeSheetPresented: Bool {
+        switch purgeState {
+        case .preparing, .ready, .executing, .failed:
+            return true
+        case .idle:
+            return false
+        }
+    }
+
+    func beginMissingPurge() {
+        switch purgeState {
+        case .preparing, .ready, .executing:
+            return
+        case .idle, .failed:
+            break
+        }
+        purgeState = .preparing
+        Task { [weak self] in
+            await self?.prepareMissingPurge()
+        }
+    }
+
+    func cancelMissingPurge() {
+        if case .executing = purgeState { return }
+        purgeState = .idle
+    }
+
+    private func prepareMissingPurge() async {
+        guard let service else {
+            purgeState = .idle
+            return
+        }
+
+        do {
+            let candidates = try await service.fetchMissingPurgeCandidates()
+            let folderPaths = Dictionary(
+                uniqueKeysWithValues: folders.compactMap { folder in
+                    folder.id.map { ($0, folder.path) }
+                }
+            )
+            let plan = await MissingPurgePlanner.plan(
+                candidates: candidates,
+                folderPaths: folderPaths
+            )
+
+            guard case .preparing = purgeState else { return }
+
+            if !plan.presentPaths.isEmpty {
+                _ = try? await service.markPathsPresent(plan.presentPaths)
+                await reloadItems()
+                await refreshCounts()
+            }
+
+            guard case .preparing = purgeState else { return }
+            purgeState = .ready(plan)
+        } catch {
+            guard case .preparing = purgeState else { return }
+            purgeState = .failed(error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func executeMissingPurge(_ plan: MissingPurgePlan) async -> Bool {
+        guard case .ready(let currentPlan) = purgeState,
+              currentPlan == plan,
+              let service else {
+            return false
+        }
+
+        purgeState = .executing
+        do {
+            let result = try await service.purgeMissingImages(plan.targets)
+
+            for sha256 in result.sha256Values {
+                await ThumbnailStore.shared.remove(sha256: sha256)
+            }
+            await ImageCache.shared.removeAll()
+
+            await reloadItems()
+            await refreshCollections()
+            await refreshCounts()
+
+            var message = "実体なし \(result.deletedImages)件を削除しました"
+            var excluded: [String] = []
+            if plan.excludedUnreachable > 0 {
+                excluded.append("到達できないため \(plan.excludedUnreachable)件")
+            }
+            if plan.excludedPresent > 0 {
+                excluded.append("実体ありのため \(plan.excludedPresent)件")
+            }
+            if !excluded.isEmpty {
+                message += "（\(excluded.joined(separator: "、"))を対象外）"
+            }
+            showFeedback(message, style: .success)
+
+            purgeState = .idle
+            return true
+        } catch {
+            purgeState = .failed(error.localizedDescription)
+            return false
+        }
     }
 
     func refreshTags() async {

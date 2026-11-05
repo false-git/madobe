@@ -216,6 +216,52 @@ extension LibraryDatabase {
 
     // MARK: - Ordering
 
+    /// パージ後の position を0始まりの連番に詰める。
+    /// 一時的に全行を後ろへ逃がしてから、元の順序で振り直す。
+    static func compactCollectionPositions(
+        _ collectionIDs: [Int64],
+        in db: Database
+    ) throws {
+        for collectionID in collectionIDs {
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT image_id, position
+                    FROM collection_items
+                    WHERE collection_id = ?
+                    ORDER BY position ASC
+                    """,
+                arguments: [collectionID]
+            )
+            guard !rows.isEmpty else { continue }
+
+            let maxPosition = rows.reduce(Int64(0)) { partial, row in
+                let position: Int64 = row["position"]
+                return max(partial, position)
+            }
+            try db.execute(
+                sql: """
+                    UPDATE collection_items
+                    SET position = position + ?
+                    WHERE collection_id = ?
+                    """,
+                arguments: [maxPosition + 1, collectionID]
+            )
+
+            let statement = try db.makeStatement(
+                sql: """
+                    UPDATE collection_items
+                    SET position = ?
+                    WHERE collection_id = ? AND image_id = ?
+                    """
+            )
+            for (index, row) in rows.enumerated() {
+                let imageID: Int64 = row["image_id"]
+                try statement.execute(arguments: [Int64(index), collectionID, imageID])
+            }
+        }
+    }
+
     /// 位置が変わる範囲だけを2相で更新する。UNIQUE(collection_id, position) を保つ。
     private static func rewriteOrder(
         _ db: Database,

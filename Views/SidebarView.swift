@@ -28,6 +28,12 @@ struct SidebarView: View {
                 filterRow("最近追加", systemImage: "clock", filter: .recentlyAdded)
                 filterRow("最近見た", systemImage: "clock.arrow.circlepath", filter: .recentlyViewed)
                 filterRow("実体なし", systemImage: "photo.badge.exclamationmark", filter: .missing)
+                    .contextMenu {
+                        Button("実体なしをライブラリから削除…") {
+                            slideshow.stop()
+                            library.beginMissingPurge()
+                        }
+                    }
             }
 
             Section("フォルダ") {

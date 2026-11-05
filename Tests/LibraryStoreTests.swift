@@ -349,6 +349,67 @@ struct LibraryStoreTests {
         #expect(store.count(for: .collection(collectionID)) == 1)
     }
 
+    @Test("purge through the store deletes missing images and refreshes counts")
+    @MainActor
+    func purgesMissingThroughStore() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-purge-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderURL = directory.appending(path: "library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folder = try await database.addFolder(path: folderURL.path)
+        let folderID = try #require(folder.id)
+
+        let missingImage = try await insertImage(database, sha256: "store-purge-missing")
+        _ = try await insertFile(
+            database,
+            imageID: missingImage,
+            path: folderURL.appending(path: "missing.png").path,
+            folderID: folderID,
+            isMissing: true
+        )
+
+        let liveImage = try await insertImage(database, sha256: "store-purge-live")
+        let livePath = folderURL.appending(path: "live.png").path
+        try Data("image".utf8).write(to: URL(fileURLWithPath: livePath))
+        _ = try await insertFile(
+            database,
+            imageID: liveImage,
+            path: livePath,
+            folderID: folderID
+        )
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        defer { try? store.database?.pool.close() }
+
+        store.beginMissingPurge()
+        var readyPlan: MissingPurgePlan?
+        for _ in 0..<200 {
+            if case .ready(let plan) = store.purgeState {
+                readyPlan = plan
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let plan = try #require(readyPlan)
+        #expect(plan.targets.map(\.imageID) == [missingImage])
+
+        let succeeded = await store.executeMissingPurge(plan)
+        #expect(succeeded)
+        #expect(store.purgeState == .idle)
+        #expect(store.count(for: .all) == 1)
+        #expect(store.count(for: .missing) == 0)
+        #expect(store.items.map(\.imageID) == [liveImage])
+    }
+
     @Test("unregistering a folder keeps its images available")
     @MainActor
     func unregisteringFolderKeepsItemsAvailable() async throws {

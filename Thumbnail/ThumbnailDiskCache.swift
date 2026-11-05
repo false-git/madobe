@@ -41,9 +41,24 @@ actor ThumbnailDiskCache {
         }
     }
 
+    /// 指定sha256のサムネイルを全サイズ削除する。空になった先頭2文字ディレクトリも消す。
+    func remove(sha256: String) {
+        for size in ThumbnailSize.allCases {
+            try? fileManager.removeItem(at: fileURL(sha256: sha256, size: size))
+        }
+
+        let directory = rootURL.appending(
+            path: String(sha256.prefix(2)),
+            directoryHint: .isDirectory
+        )
+        if let contents = try? fileManager.contentsOfDirectory(atPath: directory.path),
+           contents.isEmpty {
+            try? fileManager.removeItem(at: directory)
+        }
+    }
+
     /// M1の旧キーからv2へ移動する。v2に既にあれば旧ファイルだけ消す。
-    func migrateLegacy(legacyKey: String, sha256: String, size: ThumbnailSize) {
-        let source = legacyFileURL(fingerprint: legacyKey, size: size)
+    func migrateLegacy(legacyKey: String, sha256: String, size: ThumbnailSize) {        let source = legacyFileURL(fingerprint: legacyKey, size: size)
         guard fileManager.fileExists(atPath: source.path) else { return }
 
         let destination = fileURL(sha256: sha256, size: size)
