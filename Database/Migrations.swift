@@ -1,16 +1,17 @@
 import Foundation
 import GRDB
 
-/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4の範囲。
+/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4、v4はM5の範囲。
 /// 既存DBを壊さないよう、適用済みの版は変更しない。
 enum Migrations {
-    static let allIdentifiers = ["v1", "v2", "v3"]
+    static let allIdentifiers = ["v1", "v2", "v3", "v4"]
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         registerV1(&migrator)
         registerV2(&migrator)
         registerV3(&migrator)
+        registerV4(&migrator)
         return migrator
     }
 
@@ -26,6 +27,15 @@ enum Migrations {
         var migrator = DatabaseMigrator()
         registerV1(&migrator)
         registerV2(&migrator)
+        return migrator
+    }
+
+    /// テストでv3のDBを作るときだけ使う。
+    static var v3OnlyMigrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV1(&migrator)
+        registerV2(&migrator)
+        registerV3(&migrator)
         return migrator
     }
 
@@ -45,6 +55,12 @@ enum Migrations {
     private static func registerV3(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v3") { db in
             try db.execute(sql: v3SQL)
+        }
+    }
+
+    private static func registerV4(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v4") { db in
+            try db.execute(sql: v4SQL)
         }
     }
 
@@ -188,5 +204,13 @@ enum Migrations {
     END;
 
     INSERT INTO images_fts(images_fts) VALUES ('rebuild');
+    """
+
+    private static let v4SQL = """
+    -- 一度だけ実行する内部処理の完了記録。ユーザー向けの状態は持たない。
+    CREATE TABLE app_state (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     """
 }

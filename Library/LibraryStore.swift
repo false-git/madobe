@@ -50,6 +50,8 @@ final class LibraryStore {
     private(set) var lastScanSummary: ScanSummary?
     private(set) var isScanning = false
     private(set) var metadataBackfill: MetadataBackfillCoordinator?
+    private(set) var missingRepair: MissingRepairCoordinator?
+    private(set) var purgeState: MissingPurgeState = .idle
     private var folderWatcher: FolderWatcher?
     private var watchScheduler: FolderWatchScheduler?
     private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
@@ -62,6 +64,10 @@ final class LibraryStore {
     private var countsGeneration = 0
     private var searchTask: Task<Void, Never>?
     private var feedbackClearTask: Task<Void, Never>?
+    private var liveFilePaths: [Int64: [String]] = [:]
+    private var liveFilePathsTask: Task<Void, Never>?
+    private var liveFilePathsGeneration = 0
+    private var missingConfirmationInFlight: Set<String> = []
 
     var cellWidth: Double {
         didSet {
@@ -103,6 +109,7 @@ final class LibraryStore {
             self.database = database
             self.service = LibraryService(database: database)
             self.metadataBackfill = MetadataBackfillCoordinator(database: database)
+            self.missingRepair = MissingRepairCoordinator(database: database)
 
             let scheduler = FolderWatchScheduler { [weak self] folderID, changeSet in
                 self?.applyFolderChanges(folderID: folderID, changeSet: changeSet)
@@ -144,6 +151,7 @@ final class LibraryStore {
         await reloadItems()
         await refreshCounts()
         startMetadataBackfill()
+        startMissingRepair()
         refreshFolderWatchers()
     }
 
@@ -405,9 +413,19 @@ final class LibraryStore {
 
     var availableSortOrders: [LibrarySortOrder] {
         if case .collection = filter {
-            return [.manual, .fileName, .addedAt, .fileDate, .rating, .random]
+            return [
+                .manual, .fileName,
+                .addedAt, .addedAtAscending,
+                .fileDate, .fileDateAscending,
+                .rating, .random,
+            ]
         }
-        return [.fileName, .addedAt, .fileDate, .rating, .random]
+        return [
+            .fileName,
+            .addedAt, .addedAtAscending,
+            .fileDate, .fileDateAscending,
+            .rating, .random,
+        ]
     }
 
     /// Pickerのselectionバインディングから呼ばれる。選択値が戻らないよう同期更新する。
@@ -540,10 +558,69 @@ final class LibraryStore {
         return URL(fileURLWithPath: sourcePath, isDirectory: false)
     }
 
+    /// 実在行があり、その代表ファイルのフォルダが未登録または到達可能なら使える。
+    /// 画像単位の missing ではなく、実在行とフォルダの実行時状態で決める（SPEC §8.4）。
     func isSourceAvailable(_ item: LibraryItem) -> Bool {
-        guard !item.isMissing else { return false }
+        guard !item.isMissing, item.sourcePath != nil else { return false }
         guard let folderID = item.sourceFolderID else { return true }
         return !unreachableFolderIDs.contains(folderID)
+    }
+
+    /// ビューアで読み込めなかったファイルが、登録フォルダのルート到達時に
+    /// 実際に存在しない場合だけ missing にする。デコード失敗では変更しない。
+    @discardableResult
+    func confirmMissingFromViewer(item: LibraryItem) async -> Bool {
+        guard !item.isMissing,
+              let sourcePath = item.sourcePath,
+              !sourcePath.isEmpty,
+              let folderID = item.sourceFolderID,
+              isSourceAvailable(item),
+              let folder = folders.first(where: { $0.id == folderID }),
+              let service else {
+            return false
+        }
+
+        let path = PathNormalizer.path(sourcePath)
+        guard missingConfirmationInFlight.insert(path).inserted else {
+            return false
+        }
+        defer { missingConfirmationInFlight.remove(path) }
+
+        let interval = PerformanceLog.signposter.beginInterval("viewer.missingConfirm")
+        defer { PerformanceLog.signposter.endInterval("viewer.missingConfirm", interval) }
+
+        let rootPath = folder.path
+        let isAbsent = await Task.detached(priority: .utility) { () -> Bool in
+            var isDirectory: ObjCBool = false
+
+            // 登録フォルダのルートが無い場合はNAS未マウントの可能性があるため触らない。
+            guard FileManager.default.fileExists(atPath: rootPath, isDirectory: &isDirectory),
+                  isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: rootPath) else {
+                return false
+            }
+
+            isDirectory = false
+            let exists = FileManager.default.fileExists(
+                atPath: path,
+                isDirectory: &isDirectory
+            )
+            // 親ディレクトリが無い場合も、ルートが到達可能なら確認済みの不在とする。
+            return !exists || isDirectory.boolValue
+        }.value
+
+        guard isAbsent else { return false }
+
+        do {
+            let changed = try await service.markPathsMissing([path])
+            guard changed > 0 else { return false }
+            await reloadItems()
+            await refreshCounts()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
 
     func reloadItems() async {
@@ -579,6 +656,7 @@ final class LibraryStore {
                 ? sessionShuffle.shuffled(fetched)
                 : fetched
             items = ordered
+            scheduleLiveFilePathsPrefetch(for: ordered)
             pruneSelection(using: ordered)
         } catch is CancellationError {
             // 画面遷移や再読み込みで中断されただけ。
@@ -603,6 +681,152 @@ final class LibraryStore {
         }
     }
 
+    /// 代表ファイルが複数ある画像だけ、Finder表示用の実在パスを先読みする。
+    private func scheduleLiveFilePathsPrefetch(for items: [LibraryItem]) {
+        let imageIDs = items
+            .filter { $0.liveFileCount > 1 }
+            .map(\.imageID)
+        let limitedIDs = Array(imageIDs.prefix(128))
+
+        liveFilePathsTask?.cancel()
+        liveFilePathsGeneration += 1
+        let generation = liveFilePathsGeneration
+
+        let idSet = Set(limitedIDs)
+        liveFilePaths = liveFilePaths.filter { idSet.contains($0.key) }
+
+        guard !limitedIDs.isEmpty, let service else { return }
+
+        liveFilePathsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = (try? await service.fetchLiveFilePaths(
+                imageIDs: limitedIDs
+            )) ?? [:]
+            guard !Task.isCancelled,
+                  generation == self.liveFilePathsGeneration else {
+                return
+            }
+            self.liveFilePaths = fetched
+        }
+    }
+
+    /// Finder表示のメニュー構造を組み立てる。
+    func finderRevealAction(for imageIDs: [Int64]) -> FinderRevealAction {
+        let itemsByID = Dictionary(
+            uniqueKeysWithValues: items.map { ($0.imageID, $0) }
+        )
+        return FinderRevealPlan.make(
+            targetImageIDs: imageIDs,
+            itemsByID: itemsByID,
+            livePathsByImageID: liveFilePaths
+        )
+    }
+
+    // MARK: - Missing purge
+
+    var isPurgeSheetPresented: Bool {
+        switch purgeState {
+        case .preparing, .ready, .executing, .failed:
+            return true
+        case .idle:
+            return false
+        }
+    }
+
+    func beginMissingPurge() {
+        switch purgeState {
+        case .preparing, .ready, .executing:
+            return
+        case .idle, .failed:
+            break
+        }
+        purgeState = .preparing
+        Task { [weak self] in
+            await self?.prepareMissingPurge()
+        }
+    }
+
+    func cancelMissingPurge() {
+        if case .executing = purgeState { return }
+        purgeState = .idle
+    }
+
+    private func prepareMissingPurge() async {
+        guard let service else {
+            purgeState = .idle
+            return
+        }
+
+        do {
+            let candidates = try await service.fetchMissingPurgeCandidates()
+            let folderPaths = Dictionary(
+                uniqueKeysWithValues: folders.compactMap { folder in
+                    folder.id.map { ($0, folder.path) }
+                }
+            )
+            let plan = await MissingPurgePlanner.plan(
+                candidates: candidates,
+                folderPaths: folderPaths
+            )
+
+            guard case .preparing = purgeState else { return }
+
+            if !plan.presentPaths.isEmpty {
+                _ = try? await service.markPathsPresent(plan.presentPaths)
+                await reloadItems()
+                await refreshCounts()
+            }
+
+            guard case .preparing = purgeState else { return }
+            purgeState = .ready(plan)
+        } catch {
+            guard case .preparing = purgeState else { return }
+            purgeState = .failed(error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func executeMissingPurge(_ plan: MissingPurgePlan) async -> Bool {
+        guard case .ready(let currentPlan) = purgeState,
+              currentPlan == plan,
+              let service else {
+            return false
+        }
+
+        purgeState = .executing
+        do {
+            let result = try await service.purgeMissingImages(plan.targets)
+
+            for sha256 in result.sha256Values {
+                await ThumbnailStore.shared.remove(sha256: sha256)
+            }
+            await ImageCache.shared.removeAll()
+
+            await reloadItems()
+            await refreshCollections()
+            await refreshCounts()
+
+            var message = "実体なし \(result.deletedImages)件を削除しました"
+            var excluded: [String] = []
+            if plan.excludedUnreachable > 0 {
+                excluded.append("到達できないため \(plan.excludedUnreachable)件")
+            }
+            if plan.excludedPresent > 0 {
+                excluded.append("実体ありのため \(plan.excludedPresent)件")
+            }
+            if !excluded.isEmpty {
+                message += "（\(excluded.joined(separator: "、"))を対象外）"
+            }
+            showFeedback(message, style: .success)
+
+            purgeState = .idle
+            return true
+        } catch {
+            purgeState = .failed(error.localizedDescription)
+            return false
+        }
+    }
+
     func refreshTags() async {
         guard let service else { return }
         do {
@@ -624,6 +848,7 @@ final class LibraryStore {
 
     func refreshCounts() async {
         guard let service else { return }
+        guard !Task.isCancelled else { return }
 
         countsGeneration += 1
         let generation = countsGeneration
@@ -639,6 +864,8 @@ final class LibraryStore {
         for filter in fixedFilters {
             do {
                 result[filter] = try await service.fetchCount(filter: filter)
+            } catch is CancellationError {
+                return
             } catch {
                 // サイドバーの件数は補助情報。失敗しても一覧は維持する。
             }
@@ -650,6 +877,8 @@ final class LibraryStore {
             guard let id = folder.id else { continue }
             do {
                 result[.folder(id)] = try await service.fetchCount(filter: .folder(id))
+            } catch is CancellationError {
+                return
             } catch {
                 // 同上
             }
@@ -659,12 +888,15 @@ final class LibraryStore {
             guard let id = tag.id else { continue }
             do {
                 result[.tag(id)] = try await service.fetchCount(filter: .tag(id))
+            } catch is CancellationError {
+                return
             } catch {
                 // 同上
             }
         }
 
         if !collections.isEmpty {
+            guard !Task.isCancelled else { return }
             let collectionCounts = (try? await service.fetchCollectionCounts()) ?? [:]
             for collection in collections {
                 guard let id = collection.id else { continue }
@@ -672,7 +904,7 @@ final class LibraryStore {
             }
         }
 
-        guard generation == countsGeneration else { return }
+        guard !Task.isCancelled, generation == countsGeneration else { return }
         counts = result
     }
 
@@ -984,6 +1216,18 @@ final class LibraryStore {
         guard let metadataBackfill else { return }
         metadataBackfill.updateReachableFolders(reachableFolderIDs)
         metadataBackfill.start()
+    }
+
+    private func startMissingRepair() {
+        guard let missingRepair else { return }
+        missingRepair.onRepaired = { [weak self] _ in
+            Task { [weak self] in
+                guard let self else { return }
+                await self.reloadItems()
+                await self.refreshCounts()
+            }
+        }
+        missingRepair.start()
     }
 
     func refreshReachability() async {

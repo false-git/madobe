@@ -93,6 +93,12 @@ actor ImageCache {
         }
     }
 
+    /// パージ後の古いデコード結果を残さないため、メモリキャッシュを全消去する。
+    func removeAll() {
+        memory.removeAllObjects()
+        inFlight.removeAll()
+    }
+
     /// 表示モードごとに、画面に出る解像度を超えない最大ピクセル長を求める。
     private static func maxPixelSize(
         imagePixelSize: CGSize,

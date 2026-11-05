@@ -89,6 +89,8 @@ targets:
       - path: Library/LibraryFilter.swift
       - path: Library/LibraryItem.swift
       - path: Library/LibraryQuery.swift
+      - path: Library/MissingRepairEngine.swift
+      - path: Library/MissingPurgePlanner.swift
       - path: Tools/library-benchmark.swift
     dependencies:
       - package: GRDB

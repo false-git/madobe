@@ -292,4 +292,165 @@ struct LibraryStoreTests {
 
         try? store.database?.pool.close()
     }
+
+    @Test("sidebar counts cover folders, tags, and collections after start")
+    @MainActor
+    func sidebarCountsCoverAllSections() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-counts-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderAURL = directory.appending(path: "folder-a", directoryHint: .isDirectory)
+        let folderBURL = directory.appending(path: "folder-b", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderAURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderBURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folderA = try await database.addFolder(path: folderAURL.path)
+        let folderB = try await database.addFolder(path: folderBURL.path)
+        let folderAID = try #require(folderA.id)
+        let folderBID = try #require(folderB.id)
+
+        let firstImage = try await insertImage(database, sha256: "counts-a")
+        let secondImage = try await insertImage(database, sha256: "counts-b")
+        _ = try await insertFile(
+            database,
+            imageID: firstImage,
+            path: folderAURL.appending(path: "a.png").path,
+            folderID: folderAID
+        )
+        _ = try await insertFile(
+            database,
+            imageID: secondImage,
+            path: folderBURL.appending(path: "b.png").path,
+            folderID: folderBID
+        )
+
+        let tag = try await database.addTag(name: "counts-tag")
+        let tagID = try #require(tag.id)
+        try await database.attachTag(imageID: firstImage, tagID: tagID)
+
+        let collection = try await database.createCollection(name: "counts-collection")
+        let collectionID = try #require(collection.id)
+        _ = try await database.addImages([firstImage], toCollection: collectionID)
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        defer { try? store.database?.pool.close() }
+
+        #expect(store.count(for: .all) == 2)
+        #expect(store.count(for: .recentlyAdded) == 2)
+        #expect(store.count(for: .folder(folderAID)) == 1)
+        #expect(store.count(for: .folder(folderBID)) == 1)
+        #expect(store.count(for: .tag(tagID)) == 1)
+        #expect(store.count(for: .collection(collectionID)) == 1)
+    }
+
+    @Test("purge through the store deletes missing images and refreshes counts")
+    @MainActor
+    func purgesMissingThroughStore() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-purge-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderURL = directory.appending(path: "library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folder = try await database.addFolder(path: folderURL.path)
+        let folderID = try #require(folder.id)
+
+        let missingImage = try await insertImage(database, sha256: "store-purge-missing")
+        _ = try await insertFile(
+            database,
+            imageID: missingImage,
+            path: folderURL.appending(path: "missing.png").path,
+            folderID: folderID,
+            isMissing: true
+        )
+
+        let liveImage = try await insertImage(database, sha256: "store-purge-live")
+        let livePath = folderURL.appending(path: "live.png").path
+        try Data("image".utf8).write(to: URL(fileURLWithPath: livePath))
+        _ = try await insertFile(
+            database,
+            imageID: liveImage,
+            path: livePath,
+            folderID: folderID
+        )
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+        defer { try? store.database?.pool.close() }
+
+        store.beginMissingPurge()
+        var readyPlan: MissingPurgePlan?
+        for _ in 0..<200 {
+            if case .ready(let plan) = store.purgeState {
+                readyPlan = plan
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let plan = try #require(readyPlan)
+        #expect(plan.targets.map(\.imageID) == [missingImage])
+
+        let succeeded = await store.executeMissingPurge(plan)
+        #expect(succeeded)
+        #expect(store.purgeState == .idle)
+        #expect(store.count(for: .all) == 1)
+        #expect(store.count(for: .missing) == 0)
+        #expect(store.items.map(\.imageID) == [liveImage])
+    }
+
+    @Test("unregistering a folder keeps its images available")
+    @MainActor
+    func unregisteringFolderKeepsItemsAvailable() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-store-unregister-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let folderURL = directory.appending(path: "library", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let database = try LibraryDatabase(url: databaseURL)
+        let folder = try await database.addFolder(path: folderURL.path)
+        let folderID = try #require(folder.id)
+        let imageID = try await insertImage(database, sha256: "unregister-image")
+        _ = try await insertFile(
+            database,
+            imageID: imageID,
+            path: folderURL.appending(path: "a.png").path,
+            folderID: folderID
+        )
+        try database.pool.close()
+
+        let store = LibraryStore(databaseURL: databaseURL)
+        await store.start()
+
+        let registered = try #require(store.folders.first)
+        await store.removeFolder(registered)
+
+        #expect(store.folders.isEmpty)
+        #expect(store.items.map(\.imageID) == [imageID])
+        #expect(store.items.first?.isMissing == false)
+        #expect(store.items.first?.sourceFolderID == nil)
+        #expect(store.count(for: .missing) == 0)
+        #expect(store.count(for: .all) == 1)
+
+        let item = try #require(store.items.first)
+        #expect(store.isSourceAvailable(item))
+        #expect(store.sourceURL(for: item) != nil)
+
+        try? store.database?.pool.close()
+    }
 }

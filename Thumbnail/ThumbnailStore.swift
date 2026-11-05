@@ -64,4 +64,12 @@ final class ThumbnailStore: @unchecked Sendable {
         await ThumbnailPruner.shared.noteWrite()
         return data
     }
+
+    /// パージされた画像のメモリ・ディスクキャッシュを全サイズ削除する。
+    func remove(sha256: String) async {
+        for size in ThumbnailSize.allCases {
+            memory.removeObject(forKey: "\(sha256)_\(size.longEdge)" as NSString)
+        }
+        await disk.remove(sha256: sha256)
+    }
 }

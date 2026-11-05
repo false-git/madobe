@@ -26,7 +26,7 @@ struct MigrationV2Tests {
         let applied = try await database.pool.read { db in
             try Migrations.migrator.appliedIdentifiers(db).sorted()
         }
-        #expect(applied == ["v1", "v2", "v3"])
+        #expect(applied == ["v1", "v2", "v3", "v4"])
 
         #expect(try await countRows(database, table: "images") == 3)
         #expect(try await countRows(database, table: "image_files") == 3)

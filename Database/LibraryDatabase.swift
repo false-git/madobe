@@ -64,11 +64,12 @@ final class LibraryDatabase: Sendable {
         }
     }
 
-    /// 登録解除。画像と評価は残し、配下のファイル行をmissing扱いにする。
+    /// 登録解除。画像と評価は残し、フォルダとの紐付けだけを外す。
+    /// `is_missing` は変更しない（実ファイルの不在は走査でだけ確定する）。
     func removeFolder(id: Int64) async throws {
         try await pool.write { db in
             try db.execute(
-                sql: "UPDATE image_files SET folder_id = NULL, is_missing = 1 WHERE folder_id = ?",
+                sql: "UPDATE image_files SET folder_id = NULL WHERE folder_id = ?",
                 arguments: [id]
             )
             try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
@@ -679,15 +680,20 @@ final class LibraryDatabase: Sendable {
               f.folder_id AS folder_id,
               f.size AS file_size,
               f.mtime AS file_mtime,
-              f.is_missing AS is_missing
+              f.is_missing AS is_missing,
+              (SELECT COUNT(*)
+               FROM image_files lc
+               WHERE lc.image_id = i.id AND lc.is_missing = 0) AS live_file_count
             FROM \(fromSQL)
             LEFT JOIN image_files f ON f.id = (
               SELECT f2.id
               FROM image_files f2
               WHERE f2.image_id = i.id
               ORDER BY
-                CASE WHEN f2.folder_id = ? THEN 0 ELSE 1 END,
                 f2.is_missing ASC,
+                CASE WHEN f2.folder_id = ? THEN 0 ELSE 1 END,
+                CASE WHEN f2.folder_id IS NULL THEN 1 ELSE 0 END,
+                f2.folder_id ASC,
                 f2.id ASC
               LIMIT 1
             )
@@ -872,8 +878,12 @@ final class LibraryDatabase: Sendable {
             return "COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .addedAt:
             return "i.added_at DESC, i.id DESC"
+        case .addedAtAscending:
+            return "i.added_at ASC, i.id ASC"
         case .fileDate:
             return "COALESCE(f.mtime, 0) DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
+        case .fileDateAscending:
+            return "COALESCE(f.mtime, 0) ASC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .rating:
             return "i.rating DESC, COALESCE(f.name_sort_key, '') ASC, i.id ASC"
         case .random:
@@ -899,6 +909,7 @@ final class LibraryDatabase: Sendable {
         let fileSize: Int64? = row["file_size"]
         let fileMTime: Double? = row["file_mtime"]
         let missingValue: Int? = row["is_missing"]
+        let liveFileCount: Int = row["live_file_count"]
 
         return LibraryItem(
             imageID: imageID,
@@ -916,7 +927,8 @@ final class LibraryDatabase: Sendable {
             sourceFolderID: folderID,
             sourceSize: fileSize,
             sourceMTime: fileMTime,
-            isMissing: missingValue.map { $0 != 0 } ?? true
+            isMissing: missingValue.map { $0 != 0 } ?? true,
+            liveFileCount: liveFileCount
         )
     }
 }

@@ -26,6 +26,28 @@ actor LibraryService {
         try await database.fetchCount(query: query)
     }
 
+    func fetchLiveFilePaths(imageIDs: [Int64]) async throws -> [Int64: [String]] {
+        try await database.fetchLiveFilePaths(imageIDs: imageIDs)
+    }
+
+    func markPathsMissing(_ paths: [String]) async throws -> Int {
+        try await database.markPathsMissing(paths)
+    }
+
+    func markPathsPresent(_ paths: [String]) async throws -> Int {
+        try await database.markPathsPresent(paths)
+    }
+
+    func fetchMissingPurgeCandidates() async throws -> [MissingPurgeCandidate] {
+        try await database.fetchMissingPurgeCandidates()
+    }
+
+    func purgeMissingImages(
+        _ targets: [MissingPurgeTarget]
+    ) async throws -> MissingPurgeResult {
+        try await database.purgeMissingImages(targets)
+    }
+
     func fetchCount(filter: LibraryFilter) async throws -> Int {
         try await database.fetchCount(filter: filter)
     }

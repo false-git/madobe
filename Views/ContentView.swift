@@ -39,6 +39,20 @@ struct ContentView: View {
             .padding(.bottom, 16)
             .animation(.easeInOut(duration: 0.15), value: library.feedback)
         }
+        .sheet(isPresented: purgeSheetBinding) {
+            MissingPurgeSheet()
+        }
+    }
+
+    private var purgeSheetBinding: Binding<Bool> {
+        Binding(
+            get: { library.isPurgeSheetPresented },
+            set: { isPresented in
+                if !isPresented {
+                    library.cancelMissingPurge()
+                }
+            }
+        )
     }
 
     @ToolbarContentBuilder
@@ -72,6 +86,17 @@ struct ContentView: View {
             }
 
             SortMenu()
+
+            if library.filter == .missing {
+                Button {
+                    slideshow.stop()
+                    library.beginMissingPurge()
+                } label: {
+                    Label("実体なしを削除", systemImage: "trash")
+                }
+                .help("実体なしをライブラリから削除…")
+                .disabled(library.purgeState != .idle)
+            }
 
             Slider(
                 value: Binding(

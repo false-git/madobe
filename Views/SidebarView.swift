@@ -28,6 +28,12 @@ struct SidebarView: View {
                 filterRow("最近追加", systemImage: "clock", filter: .recentlyAdded)
                 filterRow("最近見た", systemImage: "clock.arrow.circlepath", filter: .recentlyViewed)
                 filterRow("実体なし", systemImage: "photo.badge.exclamationmark", filter: .missing)
+                    .contextMenu {
+                        Button("実体なしをライブラリから削除…") {
+                            slideshow.stop()
+                            library.beginMissingPurge()
+                        }
+                    }
             }
 
             Section("フォルダ") {
@@ -71,6 +77,7 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
+                missingRepairStatus
                 backfillStatus
                 scanStatus
             }
@@ -257,6 +264,28 @@ struct SidebarView: View {
             Button("削除", role: .destructive) {
                 collectionToDelete = collection
             }
+        }
+    }
+
+    @ViewBuilder
+    private var missingRepairStatus: some View {
+        if let repair = library.missingRepair,
+           case .running(let checked, let repaired) = repair.state {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(repaired > 0
+                        ? "実体なしを確認中: \(checked)件 / \(repaired)件を修復"
+                        : "実体なしを確認中: \(checked)件")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                    Spacer()
+                }
+            }
+            .padding(10)
+            .background(.bar)
         }
     }
 

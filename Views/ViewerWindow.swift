@@ -60,6 +60,11 @@ struct ViewerWindow: View {
         return library.items.first(where: { $0.id == currentImageID })
     }
 
+    private var finderRevealAction: FinderRevealAction {
+        guard let currentImageID = viewer.currentImageID else { return .disabled }
+        return library.finderRevealAction(for: [currentImageID])
+    }
+
     private struct LoadRequest: Equatable {
         let imageID: Int64?
         let identity: String
@@ -99,6 +104,9 @@ struct ViewerWindow: View {
                 content(size: proxy.size)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contextMenu {
+                FinderRevealMenuItem(action: finderRevealAction)
+            }
             .background {
                 WindowFullScreenObserver(isFullScreen: $isFullScreen)
             }
@@ -476,6 +484,15 @@ struct ViewerWindow: View {
             image = nil
             viewer.displayedImageID = nil
             await slideshow.noteDisplayFailed(imageID: item.imageID)
+
+            if viewer.currentImageID == item.imageID,
+               library.isSourceAvailable(item) {
+                // 再読込でこのtaskがキャンセルされても、missing確定と件数更新を
+                // 途中で止めないよう、ビューアのtaskから切り離して実行する。
+                Task { @MainActor in
+                    _ = await library.confirmMissingFromViewer(item: item)
+                }
+            }
         }
         isLoading = false
 
