@@ -30,6 +30,10 @@ actor LibraryService {
         try await database.fetchLiveFilePaths(imageIDs: imageIDs)
     }
 
+    func markPathsMissing(_ paths: [String]) async throws -> Int {
+        try await database.markPathsMissing(paths)
+    }
+
     func fetchCount(filter: LibraryFilter) async throws -> Int {
         try await database.fetchCount(filter: filter)
     }

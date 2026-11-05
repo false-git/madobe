@@ -66,6 +66,7 @@ final class LibraryStore {
     private var liveFilePaths: [Int64: [String]] = [:]
     private var liveFilePathsTask: Task<Void, Never>?
     private var liveFilePathsGeneration = 0
+    private var missingConfirmationInFlight: Set<String> = []
 
     var cellWidth: Double {
         didSet {
@@ -562,6 +563,62 @@ final class LibraryStore {
         guard !item.isMissing, item.sourcePath != nil else { return false }
         guard let folderID = item.sourceFolderID else { return true }
         return !unreachableFolderIDs.contains(folderID)
+    }
+
+    /// ビューアで読み込めなかったファイルが、登録フォルダのルート到達時に
+    /// 実際に存在しない場合だけ missing にする。デコード失敗では変更しない。
+    @discardableResult
+    func confirmMissingFromViewer(item: LibraryItem) async -> Bool {
+        guard !item.isMissing,
+              let sourcePath = item.sourcePath,
+              !sourcePath.isEmpty,
+              let folderID = item.sourceFolderID,
+              isSourceAvailable(item),
+              let folder = folders.first(where: { $0.id == folderID }),
+              let service else {
+            return false
+        }
+
+        let path = PathNormalizer.path(sourcePath)
+        guard missingConfirmationInFlight.insert(path).inserted else {
+            return false
+        }
+        defer { missingConfirmationInFlight.remove(path) }
+
+        let interval = PerformanceLog.signposter.beginInterval("viewer.missingConfirm")
+        defer { PerformanceLog.signposter.endInterval("viewer.missingConfirm", interval) }
+
+        let rootPath = folder.path
+        let isAbsent = await Task.detached(priority: .utility) { () -> Bool in
+            var isDirectory: ObjCBool = false
+
+            // 登録フォルダのルートが無い場合はNAS未マウントの可能性があるため触らない。
+            guard FileManager.default.fileExists(atPath: rootPath, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                return false
+            }
+
+            isDirectory = false
+            let exists = FileManager.default.fileExists(
+                atPath: path,
+                isDirectory: &isDirectory
+            )
+            // 親ディレクトリが無い場合も、ルートが到達可能なら確認済みの不在とする。
+            return !exists || isDirectory.boolValue
+        }.value
+
+        guard isAbsent else { return false }
+
+        do {
+            let changed = try await service.markPathsMissing([path])
+            guard changed > 0 else { return false }
+            await reloadItems()
+            await refreshCounts()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
 
     func reloadItems() async {

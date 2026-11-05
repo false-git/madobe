@@ -484,6 +484,16 @@ struct ViewerWindow: View {
             image = nil
             viewer.displayedImageID = nil
             await slideshow.noteDisplayFailed(imageID: item.imageID)
+
+            if viewer.currentImageID == item.imageID,
+               library.isSourceAvailable(item) {
+                let didMarkMissing = await library.confirmMissingFromViewer(item: item)
+                if didMarkMissing {
+                    isLoading = false
+                    finishNavigationMeasurement(item: item)
+                    return
+                }
+            }
         }
         isLoading = false
 
