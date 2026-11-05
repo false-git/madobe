@@ -83,6 +83,17 @@ enum MissingPurgePlanner {
                             hasConfirmedAbsent = true
                             continue
                         }
+                        hasUnreachable = true
+                        continue
+                    }
+
+                    // 未登録ファイルでも、ローカルボリュームやマウント中の
+                    // /Volumes/<name> が到達可能なら、親ディレクトリの欠落は
+                    // 確認済みの不在として扱う。NAS未マウント時は除外される。
+                    if file.folderID == nil,
+                       Self.hasReachableVolumeRoot(for: file.path) {
+                        hasConfirmedAbsent = true
+                        continue
                     }
 
                     hasUnreachable = true
@@ -109,5 +120,17 @@ enum MissingPurgePlanner {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
             && isDirectory.boolValue
             && FileManager.default.isReadableFile(atPath: path)
+    }
+
+    /// 未登録パスの到達性を、そのパスが属するボリュームルートで確認する。
+    /// `/Volumes/<name>` はマウント中のときだけ到達可能とし、NAS未マウント時は false。
+    private static func hasReachableVolumeRoot(for path: String) -> Bool {
+        let components = URL(fileURLWithPath: path, isDirectory: false).pathComponents
+        if components.count >= 3,
+           components[0] == "/",
+           components[1] == "Volumes" {
+            return isReachableDirectory("/Volumes/\(components[2])")
+        }
+        return isReachableDirectory("/")
     }
 }

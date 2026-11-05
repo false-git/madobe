@@ -18,6 +18,7 @@ struct MissingPurgeTests {
         let absentPath = parent.appending(path: "absent.png").path
         let parentMissingPath = root.appending(path: "gone/absent.png").path
         let unregisteredMissingPath = directory.appending(path: "unregistered/absent.png").path
+        let missingVolumePath = "/Volumes/__madobe_missing_volume__/absent.png"
         let missingRootPath = directory.appending(path: "missing-root/absent.png").path
         try Data("image".utf8).write(to: URL(fileURLWithPath: presentPath))
 
@@ -39,7 +40,7 @@ struct MissingPurgeTests {
             ),
             MissingPurgeCandidate(
                 imageID: 4,
-                sha256: "unregistered",
+                sha256: "unregistered-local",
                 files: [MissingPurgeCandidateFile(path: unregisteredMissingPath, folderID: nil)]
             ),
             MissingPurgeCandidate(
@@ -56,6 +57,11 @@ struct MissingPurgeTests {
                     MissingPurgeCandidateFile(path: unregisteredMissingPath, folderID: nil),
                 ]
             ),
+            MissingPurgeCandidate(
+                imageID: 8,
+                sha256: "unregistered-missing-volume",
+                files: [MissingPurgeCandidateFile(path: missingVolumePath, folderID: nil)]
+            ),
         ]
 
         let plan = await MissingPurgePlanner.plan(
@@ -66,7 +72,7 @@ struct MissingPurgeTests {
             ]
         )
 
-        #expect(plan.targets.map(\.imageID) == [2, 3, 6])
+        #expect(plan.targets.map(\.imageID) == [2, 3, 4, 6])
         #expect(plan.presentPaths == [presentPath, presentPath])
         #expect(plan.excludedPresent == 2)
         #expect(plan.excludedUnreachable == 2)
