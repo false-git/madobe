@@ -40,6 +40,8 @@ struct ThumbnailCacheMigrationTests {
             sourcePath: path,
             sourceSize: size,
             sourceMTime: mtime,
+            durationMS: nil,
+            mediaType: .image,
             size: .small,
             isSourceAvailable: true
         )
@@ -85,6 +87,8 @@ struct ThumbnailCacheMigrationTests {
             sourcePath: "/tmp/offline.png",
             sourceSize: 123,
             sourceMTime: 456,
+            durationMS: nil,
+            mediaType: .image,
             size: .large,
             isSourceAvailable: false
         )

@@ -73,6 +73,12 @@ struct InspectorView: View {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
                     detailRow("寸法", "\(item.width) × \(item.height)")
                     detailRow("形式", item.format.uppercased())
+                    if item.mediaType == .video {
+                        detailRow(
+                            "再生時間",
+                            VideoDurationFormatter.string(milliseconds: item.durationMS) ?? "-"
+                        )
+                    }
                     detailRow("状態", statusLabel(for: item, sourceAvailable: sourceAvailable))
                 }
 
@@ -129,6 +135,8 @@ struct InspectorView: View {
                 sourcePath: item.sourcePath,
                 sourceSize: item.sourceSize,
                 sourceMTime: item.sourceMTime,
+                durationMS: item.durationMS,
+                mediaType: item.mediaType,
                 size: .large,
                 isSourceAvailable: sourceAvailable
             ) else {
@@ -152,7 +160,9 @@ struct InspectorView: View {
             } else {
                 Image(systemName: item.isMissing
                     ? "photo.badge.exclamationmark"
-                    : (sourceAvailable ? "photo" : "wifi.slash"))
+                    : (sourceAvailable
+                        ? (item.mediaType == .video ? "video" : "photo")
+                        : "wifi.slash"))
                     .font(.title)
                     .foregroundStyle(.tertiary)
             }

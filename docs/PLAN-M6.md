@@ -1033,8 +1033,10 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m6-cache \
 
 2026-11-09：M6-1完了。`Migrations` v5（`media_type`／`duration_ms`、v4からのバックアップ付き移行）と`v4OnlyMigrator`、`MediaType`、`ImageRecord`／`LibraryItem`／`ScanFileInsert`の列追加、`ScanRules`のmp4対応、`VideoPropertiesReader`（AVURLAssetで再生可否・映像サイズ・尺を取得）、`ScanCoordinator`の非同期準備と動画分岐、`LibraryDatabase`のINSERT／SELECT、`TestVideoFactory`（AVAssetWriterで短いMP4を生成）を追加。動画は`metadata_state=2`、`metadata_parser_version=0`、プロンプト列NULLで登録し、開けないMP4は走査エラーとして登録しない。`xcodebuild test`で196件成功。v4 DB（21,622枚）をM6で開くとバックアップ込みの`db open`は51.6ms（初回、1回のみ）、移行後の再オープンは2.3／2.4／4.6ms。一覧は「すべて」74.7／76.1／87.5ms（中央値76.1ms）、フォルダ74.0／74.8／74.1ms（中央値74.1ms）、missing 2.5〜2.6ms。並びはファイル名89.3ms、追加日時（新しい順）71.2ms、（古い順）66.8ms、ファイル日時（新しい順）73.4ms、（古い順）71.7ms、★75.6ms。検索はプロンプト77.6／74.8ms、モデル8.8ms、LoRA29.6ms、★28.9ms、複合6.1ms。3本のH.264 720p MP4（各3秒）の走査はtotal 30.8ms、`media_type=video`、`1280×720`、`duration_ms=3000`を確認。`MadobeBench --create-v4`を追加。GUIの動画表示・再生はM6-2以降。M6-1の成果物としてコミット・pushする。
 
+2026-11-09：M6-2完了。`VideoPosterGenerator`（総時間の10%・上限1秒、失敗時は先頭へフォールバック）と`VideoDurationFormatter`、画像と動画で共通の`ThumbnailJPEGEncoder`を追加。`ThumbnailStore`にメディア種別と尺を渡し、動画は同じ内容ハッシュのディスクキャッシュにポスターを保存するようにした。旧M1キャッシュの移行は画像だけに限定。`ThumbnailCell`に右下の再生時間バッジと動画プレースホルダを追加し、`InspectorView`に再生時間とポスタープレビューを追加。`xcodebuild test`で202件成功。ポスター生成時間の単体計測、グリッドでの体感確認、実NAS上のポスター生成は未確認（M6-7／ユーザー確認待ち）。M6-2の成果物としてコミット・pushする。
+
 - [x] M6-1 DB v5とMP4走査
-- [ ] M6-2 ポスターフレームとグリッド
+- [x] M6-2 ポスターフレームとグリッド
 - [ ] M6-3 ビューア再生
 - [ ] M6-4 スライドショーの動画
 - [ ] M6-5 インスペクタの全パス（CR-4）
