@@ -23,7 +23,9 @@ struct LibraryBenchmark {
         var collectionCount = 0
         var collectionSize = 0
         var seedImageCount = 0
+        var seedVideoCount = 0
         var seedMetadataCount = 0
+        var posterFolder: String?
         var createV1Schema = false
         var createV2Schema = false
         var createV4Schema = false
@@ -70,6 +72,18 @@ struct LibraryBenchmark {
                     let elapsed = milliseconds(start.duration(to: .now))
                     print("enumerate: files=\(files) errors=\(errors) completed=\(summary?.completed ?? false) duration=\(String(format: "%.1f", elapsed))ms")
                 }
+            } catch {
+                print("error: \(error)")
+                exit(1)
+            }
+            return
+        }
+
+        if let posterFolder = options.posterFolder {
+            do {
+                try await runPosterBenchmark(
+                    folder: URL(fileURLWithPath: posterFolder, isDirectory: true)
+                )
             } catch {
                 print("error: \(error)")
                 exit(1)
@@ -189,6 +203,11 @@ struct LibraryBenchmark {
             if options.seedImageCount > 0 {
                 let seeded = try await seedImages(database, count: options.seedImageCount)
                 print("seeded images: \(seeded)")
+            }
+
+            if options.seedVideoCount > 0 {
+                let seeded = try await seedVideos(database, count: options.seedVideoCount)
+                print("seeded videos: \(seeded)")
             }
 
             if options.seedMetadataCount > 0 {
@@ -328,6 +347,22 @@ struct LibraryBenchmark {
                 }
                 options.seedImageCount = value
 
+            case "--seed-videos":
+                index += 1
+                guard index < CommandLine.arguments.count,
+                      let value = Int(CommandLine.arguments[index]),
+                      value >= 0 else {
+                    throw BenchmarkError.missingValue("--seed-videos")
+                }
+                options.seedVideoCount = value
+
+            case "--posters":
+                index += 1
+                guard index < CommandLine.arguments.count else {
+                    throw BenchmarkError.missingValue("--posters")
+                }
+                options.posterFolder = CommandLine.arguments[index]
+
             case "--create-v1":
                 options.createV1Schema = true
 
@@ -372,6 +407,8 @@ struct LibraryBenchmark {
             || options.createV4Schema
             || options.migrateOnly
             || options.seedMetadataCount > 0
+            || options.seedVideoCount > 0
+            || options.posterFolder != nil
             || options.benchmarkMetadata
             || options.benchmarkSearch
             || options.benchmarkFilters
@@ -384,7 +421,7 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--posters <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -651,6 +688,95 @@ struct LibraryBenchmark {
             }
             return inserted
         }
+    }
+
+    private static func seedVideos(
+        _ database: LibraryDatabase,
+        count: Int
+    ) async throws -> Int {
+        try await database.pool.write { db in
+            let statement = try db.makeStatement(sql: """
+                INSERT OR IGNORE INTO images
+                  (sha256, width, height, format, media_type, duration_ms,
+                   rating, is_favorite, added_at, view_count)
+                VALUES (?, 1280, 720, 'mp4', 'video', 3000, 0, 0, ?, 0)
+                """)
+            let addedAt = ISO8601Timestamp.now()
+            var inserted = 0
+            for index in 0..<count {
+                try statement.execute(arguments: ["bench-video-\(index)", addedAt])
+                inserted += db.changesCount
+            }
+            return inserted
+        }
+    }
+
+    private static func runPosterBenchmark(folder: URL) async throws {
+        let urls = mp4Files(in: folder)
+        print("posters: files=\(urls.count)")
+        var timings: [Int: [Double]] = [:]
+
+        for url in urls {
+            let properties = await VideoPropertiesReader.read(url: url)
+            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+
+            for size in ThumbnailSize.allCases {
+                let start = ContinuousClock.now
+                let data = await VideoPosterGenerator.generateJPEG(
+                    for: url,
+                    longEdge: size.longEdge,
+                    durationMS: properties?.durationMS
+                )
+                let elapsed = milliseconds(start.duration(to: .now))
+                timings[size.longEdge, default: []].append(elapsed)
+
+                print(String(
+                    format: "poster: file=%@ bytesIn=%lld durationMs=%@ size=%d bytesOut=%d time=%.1fms",
+                    url.lastPathComponent,
+                    Int64(fileSize),
+                    properties?.durationMS.map { String($0) } ?? "-",
+                    size.longEdge,
+                    data?.count ?? 0,
+                    elapsed
+                ))
+            }
+        }
+
+        for size in ThumbnailSize.allCases {
+            let values = (timings[size.longEdge] ?? []).sorted()
+            guard !values.isEmpty else { continue }
+            let median = values[values.count / 2]
+            let total = values.reduce(0, +)
+            print(String(
+                format: "poster summary: size=%d count=%d median=%.1fms min=%.1fms max=%.1fms total=%.1fms",
+                size.longEdge,
+                values.count,
+                median,
+                values.first ?? 0,
+                values.last ?? 0,
+                total
+            ))
+        }
+    }
+
+    private static func mp4Files(in folder: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var urls: [URL] = []
+        while let url = enumerator.nextObject() as? URL {
+            guard url.pathExtension.lowercased() == "mp4" else { continue }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            urls.append(url)
+        }
+        urls.sort { $0.path < $1.path }
+        return urls
     }
 
     private static func runCollectionBenchmark(

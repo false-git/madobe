@@ -17,6 +17,9 @@ enum VideoPosterGenerator {
         durationMS: Int64?,
         quality: Double = 0.8
     ) async -> Data? {
+        let interval = PerformanceLog.signposter.beginInterval("video.poster")
+        defer { PerformanceLog.signposter.endInterval("video.poster", interval) }
+
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true

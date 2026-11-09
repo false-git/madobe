@@ -46,6 +46,9 @@ final class VideoPlaybackController {
         durationMS: Int64?,
         autoplay: Bool = true
     ) async -> Bool {
+        let interval = PerformanceLog.signposter.beginInterval("video.load")
+        defer { PerformanceLog.signposter.endInterval("video.load", interval) }
+
         stop()
         loadGeneration += 1
         let generation = loadGeneration
@@ -131,6 +134,9 @@ final class VideoPlaybackController {
 
     func seek(toSeconds seconds: Double) {
         guard let duration = durationSeconds, duration > 0 else { return }
+        let interval = PerformanceLog.signposter.beginInterval("video.seek")
+        defer { PerformanceLog.signposter.endInterval("video.seek", interval) }
+
         let target = min(max(seconds, 0), duration)
         player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),

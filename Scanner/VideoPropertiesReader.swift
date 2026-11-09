@@ -11,6 +11,9 @@ struct VideoProperties: Sendable, Equatable {
 /// AVFoundationで動画の映像サイズと尺を読む。フレームのデコードはしない。
 enum VideoPropertiesReader {
     static func read(url: URL) async -> VideoProperties? {
+        let interval = PerformanceLog.signposter.beginInterval("video.properties")
+        defer { PerformanceLog.signposter.endInterval("video.properties", interval) }
+
         let asset = AVURLAsset(url: url)
 
         do {

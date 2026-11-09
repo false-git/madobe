@@ -739,6 +739,8 @@ final class LibraryStore {
         }
 
         guard let service else { return [] }
+        let interval = PerformanceLog.signposter.beginInterval("inspector.paths")
+        defer { PerformanceLog.signposter.endInterval("inspector.paths", interval) }
         do {
             let fetched = try await service.fetchFilePaths(imageIDs: [imageID])
             let paths = fetched[imageID] ?? []
