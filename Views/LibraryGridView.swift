@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LibraryGridView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(KeyboardHelpState.self) private var keyboardHelp
     @Environment(\.displayScale) private var displayScale
     @AppStorage(AppSettings.gridScrollMultiplierKey)
     private var gridScrollMultiplier = AppSettings.defaultGridScrollMultiplier
@@ -295,12 +296,20 @@ struct LibraryGridView: View {
             return false
         }
 
-        guard let item = library.selectedItem else {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
             return false
         }
 
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
+        if KeyboardShortcutTrigger.shouldPresentHelp(
+            characters: event.characters,
+            isTextInput: firstResponder is NSTextView
+        ) {
+            keyboardHelp.present(from: event.window?.windowNumber ?? 0)
+            return true
+        }
+
+        guard let item = library.selectedItem else {
             return false
         }
 

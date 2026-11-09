@@ -6,8 +6,11 @@ struct ViewerWindow: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ViewerState.self) private var viewer
     @Environment(SlideshowController.self) private var slideshow
+    @Environment(KeyboardHelpState.self) private var keyboardHelp
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dismissWindow) private var dismissWindow
+
+    @State private var windowNumber = 0
 
     @State private var image: NSImage?
     @State private var video = VideoPlaybackController()
@@ -96,6 +99,19 @@ struct ViewerWindow: View {
             mediaType: item?.mediaType ?? .image,
             sourcePath: item?.sourcePath,
             sourceAvailable: item.map { library.isSourceAvailable($0) } ?? false
+        )
+    }
+
+    private var keyboardHelpBinding: Binding<Bool> {
+        Binding(
+            get: {
+                windowNumber > 0 && keyboardHelp.isPresented(for: windowNumber)
+            },
+            set: { isPresented in
+                if !isPresented {
+                    keyboardHelp.dismiss()
+                }
+            }
         )
     }
 
@@ -210,6 +226,12 @@ struct ViewerWindow: View {
             if let item = currentItem {
                 CollectionPickerView(imageIDs: [item.imageID])
             }
+        }
+        .sheet(isPresented: keyboardHelpBinding) {
+            KeyboardShortcutSheet()
+        }
+        .background {
+            WindowNumberReader { windowNumber = $0 }
         }
         .onAppear {
             video.resetPreferences()
@@ -797,6 +819,14 @@ struct ViewerWindow: View {
         // ⌘・⌃・⌥ 付きの文字キーはメニューなどへ渡す。
         guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
             return false
+        }
+
+        if KeyboardShortcutTrigger.shouldPresentHelp(
+            characters: event.characters,
+            isTextInput: event.window?.firstResponder is NSTextView
+        ) {
+            keyboardHelp.present(from: event.window?.windowNumber ?? windowNumber)
+            return true
         }
 
         switch characters {

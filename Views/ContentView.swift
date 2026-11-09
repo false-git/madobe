@@ -4,7 +4,10 @@ struct ContentView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ViewerState.self) private var viewer
     @Environment(SlideshowController.self) private var slideshow
+    @Environment(KeyboardHelpState.self) private var keyboardHelp
     @Environment(\.openWindow) private var openWindow
+
+    @State private var windowNumber = 0
 
     var body: some View {
         NavigationSplitView {
@@ -42,6 +45,25 @@ struct ContentView: View {
         .sheet(isPresented: purgeSheetBinding) {
             MissingPurgeSheet()
         }
+        .sheet(isPresented: keyboardHelpBinding) {
+            KeyboardShortcutSheet()
+        }
+        .background {
+            WindowNumberReader { windowNumber = $0 }
+        }
+    }
+
+    private var keyboardHelpBinding: Binding<Bool> {
+        Binding(
+            get: {
+                windowNumber > 0 && keyboardHelp.isPresented(for: windowNumber)
+            },
+            set: { isPresented in
+                if !isPresented {
+                    keyboardHelp.dismiss()
+                }
+            }
+        )
     }
 
     private var purgeSheetBinding: Binding<Bool> {
@@ -168,4 +190,5 @@ struct ContentView: View {
         .environment(LibraryStore.preview)
         .environment(ViewerState())
         .environment(SlideshowController())
+        .environment(KeyboardHelpState())
 }

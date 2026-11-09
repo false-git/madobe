@@ -1039,12 +1039,14 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m6-cache \
 
 2026-11-09：M6-4完了。`SlideshowMediaKind`を追加し、`SlideshowController`にメディア種別と尺の問い合わせ、動画の再生終了待ち（`isWaitingForVideo`／`noteVideoFinished`）を追加した。動画は間隔タイマーを使わず1回再生後に次へ進み、尺がない動画は従来どおり間隔で送る。手動送りでは待機を解除して即中断し、一時停止・再開は動画にも反映する。スライドショー中はビューアのループ設定を保存してOFFにし、終了時に戻す。1件だけの動画スライドショーは同じアイテムを再生し直す。`xcodebuild test`で210件成功。2026-11-09 ユーザー確認：画像→動画→画像の通し、動画再生中の手動送り、`Space`の一時停止・再開、NAS上のスライドショーを確認済み。
 
-2026-11-09：M6-5完了。`fetchFilePaths(imageIDs:)`を追加し、missingを含む全ファイル行を実在行優先（実在→missing、登録フォルダ→未登録、`folder_id`→`id`）で返すようにした。`LibraryStore`に選択中画像だけを取得するLRUキャッシュ（上限64）と`dataRevision`を追加し、一覧更新時にキャッシュを破棄する。`InspectorView`は代表パス1件ではなく全パスを表示し、missing行に「実体なし」の印を付ける。Finderに表示用の`fetchLiveFilePaths`、代表ファイル選択、`isSourceAvailable`は変更していない。`xcodebuild test`で213件成功。インスペクタのGUI表示、複数パス・missing混在の見え方、パスのコピー、実NAS上の表示はユーザー確認待ち。M6-5の成果物としてコミット・pushする。
+2026-11-09：M6-5完了。`fetchFilePaths(imageIDs:)`を追加し、missingを含む全ファイル行を実在行優先（実在→missing、登録フォルダ→未登録、`folder_id`→`id`）で返すようにした。`LibraryStore`に選択中画像だけを取得するLRUキャッシュ（上限64）と`dataRevision`を追加し、一覧更新時にキャッシュを破棄する。`InspectorView`は代表パス1件ではなく全パスを表示し、missing行に「実体なし」の印を付ける。Finderに表示用の`fetchLiveFilePaths`、代表ファイル選択、`isSourceAvailable`は変更していない。`xcodebuild test`で213件成功。2026-11-09 ユーザー確認：インスペクタの複数パス表示と、パス文字列を選択してコピーできることを確認済み。missing混在時の見え方、実NAS上の表示は未確認。
+
+2026-11-09：M6-6完了。`KeyboardShortcutCatalog`（SPEC §9.3のビューア／グリッドの表を唯一のデータ源にする）、`KeyboardShortcutSheet`、`KeyboardHelpState`、`WindowNumberReader`を追加した。グリッドとビューアの`?`キー、およびヘルプメニューの「キーボードショートカット」から同じシートを開く。テキスト入力中は`?`を文字入力として扱い、シートを開かない。表示先はリクエストしたウィンドウ番号に一致するウィンドウだけとし、メインウィンドウとビューアの二重表示を防ぐ。`xcodebuild test`で216件成功。グリッド・ビューア・ヘルプメニューの3経路、テキスト入力中の`?`、2ウィンドウ同時表示はユーザー確認待ち。M6-6の成果物としてコミット・pushする。
 
 - [x] M6-1 DB v5とMP4走査
 - [x] M6-2 ポスターフレームとグリッド
 - [x] M6-3 ビューア再生
 - [x] M6-4 スライドショーの動画
 - [x] M6-5 インスペクタの全パス（CR-4）
-- [ ] M6-6 キーボードショートカット一覧（CR-5）
+- [x] M6-6 キーボードショートカット一覧（CR-5）
 - [ ] M6-7 受け入れ計測・仕上げ
