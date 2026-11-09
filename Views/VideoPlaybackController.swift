@@ -22,7 +22,7 @@ final class VideoPlaybackController {
     private(set) var currentTimeSeconds: Double = 0
     private(set) var durationSeconds: Double?
     private(set) var imageID: Int64?
-    var isLoopEnabled = false
+    var isLoopEnabled = true
     var isMuted = false {
         didSet { player.isMuted = isMuted }
     }
@@ -155,7 +155,7 @@ final class VideoPlaybackController {
     }
 
     func resetPreferences() {
-        isLoopEnabled = false
+        isLoopEnabled = true
         isMuted = false
     }
 

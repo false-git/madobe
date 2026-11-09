@@ -5,6 +5,20 @@ import Testing
 @MainActor
 @Suite("Video playback")
 struct VideoPlaybackTests {
+    @Test("defaults loop on and reset restores it")
+    func defaultsLoopOn() {
+        let controller = VideoPlaybackController()
+        #expect(controller.isLoopEnabled)
+        #expect(controller.isMuted == false)
+
+        controller.isLoopEnabled = false
+        controller.isMuted = true
+        controller.resetPreferences()
+
+        #expect(controller.isLoopEnabled)
+        #expect(controller.isMuted == false)
+    }
+
     @Test("loads a video, autoplays, seeks, and stops")
     func loadsSeeksAndStops() async throws {
         let directory = FileManager.default.temporaryDirectory
@@ -55,6 +69,7 @@ struct VideoPlaybackTests {
         try await TestVideoFactory.writeMP4(at: videoURL, durationSeconds: 0.3)
 
         let controller = VideoPlaybackController()
+        controller.isLoopEnabled = false
         let box = EndedIDBox()
         controller.onPlaybackEnded = { box.value = $0 }
 
