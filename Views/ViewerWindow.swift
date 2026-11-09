@@ -153,7 +153,9 @@ struct ViewerWindow: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewer.showsOverlay && !isFullScreen && currentItem?.mediaType != .video {
+                if viewer.showsOverlay && !isFullScreen
+                    && currentItem?.mediaType != .video
+                    && hasMetadataOverlayContent {
                     bottomBar
                 }
             }
@@ -408,6 +410,14 @@ struct ViewerWindow: View {
         return 72
     }
 
+    private var hasMetadataOverlayContent: Bool {
+        guard let metadata, metadata.state == .parsed else { return false }
+        if metadata.seed != nil || metadata.model != nil {
+            return true
+        }
+        return metadata.steps != nil && metadata.cfgScale != nil
+    }
+
     @ViewBuilder
     private func imageView(_ image: NSImage, in size: CGSize) -> some View {
         switch viewer.mode {
@@ -462,6 +472,20 @@ struct ViewerWindow: View {
                     }
                 }
                 .font(.caption)
+
+                HStack(spacing: 8) {
+                    Text(fileName(for: item))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.white)
+                    Text("\(item.width) × \(item.height)")
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.7))
+                        .fixedSize()
+                }
+                .font(.callout)
+                .frame(maxWidth: 300, alignment: .leading)
+                .help("\(fileName(for: item))\n\(item.width) × \(item.height)")
             }
 
             if let message = slideshow.message {
@@ -562,18 +586,7 @@ struct ViewerWindow: View {
 
     private var bottomBar: some View {
         HStack(spacing: 16) {
-            Text(fileName(for: currentItem))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .foregroundStyle(.white)
-
             Spacer()
-
-            if let item = currentItem {
-                Text("\(item.width) × \(item.height)")
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.7))
-            }
 
             if let metadata, metadata.state == .parsed {
                 if let seed = metadata.seed {
