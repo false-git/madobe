@@ -20,6 +20,7 @@ struct ViewerWindow: View {
     @State private var showsOverlayBeforeFullScreen: Bool?
     @State private var showsFullScreenVideoControls = false
     @State private var fullScreenControlsHideTask: Task<Void, Never>?
+    @State private var loopBeforeSlideshow: Bool?
     @State private var showsTagEditor = false
     @State private var showsCollectionPicker = false
     @State private var viewTask: Task<Void, Never>?
@@ -212,6 +213,12 @@ struct ViewerWindow: View {
         }
         .onAppear {
             video.resetPreferences()
+            video.onPlaybackEnded = { imageID in
+                guard slideshow.isActive else { return }
+                Task { @MainActor in
+                    await slideshow.noteVideoFinished(imageID: imageID)
+                }
+            }
             if viewer.currentImageID == nil {
                 viewer.currentImageID = library.items.first?.id
             }
@@ -230,8 +237,34 @@ struct ViewerWindow: View {
                   library.isSourceAvailable(item) else {
                 return
             }
+            if slideshow.isPlaying {
+                Task { @MainActor in
+                    await slideshow.noteDisplayFailed(imageID: item.imageID)
+                }
+            }
             Task { @MainActor in
                 _ = await library.confirmMissingFromViewer(item: item)
+            }
+        }
+        .onChange(of: slideshow.isActive) { _, active in
+            if active {
+                if loopBeforeSlideshow == nil {
+                    loopBeforeSlideshow = video.isLoopEnabled
+                }
+                video.isLoopEnabled = false
+            } else {
+                if let loopBeforeSlideshow {
+                    video.isLoopEnabled = loopBeforeSlideshow
+                }
+                loopBeforeSlideshow = nil
+            }
+        }
+        .onChange(of: slideshow.isPaused) { _, paused in
+            guard currentItem?.mediaType == .video else { return }
+            if paused {
+                video.pause()
+            } else if slideshow.isPlaying {
+                video.play()
             }
         }
         .onChange(of: library.items) { _, items in
@@ -562,10 +595,12 @@ struct ViewerWindow: View {
             return
         }
 
+        let shouldAutoplay = !(slideshow.isActive && slideshow.isPaused)
         let loaded = await video.load(
             url: url,
             imageID: item.imageID,
-            durationMS: item.durationMS
+            durationMS: item.durationMS,
+            autoplay: shouldAutoplay
         )
 
         guard !Task.isCancelled, viewer.currentImageID == item.imageID else { return }
@@ -860,7 +895,21 @@ struct ViewerWindow: View {
                 viewer.displayedImageID == id
             },
             onShow: { id in
+                if viewer.currentImageID == id,
+                   let item = library.items.first(where: { $0.id == id }),
+                   item.mediaType == .video {
+                    video.play()
+                    viewer.displayedImageID = id
+                }
                 viewer.currentImageID = id
+            },
+            mediaKind: { id in
+                library.items.first(where: { $0.id == id })?.mediaType == .video
+                    ? .video
+                    : .image
+            },
+            videoDurationMS: { id in
+                library.items.first(where: { $0.id == id })?.durationMS
             },
             onNextCollection: {
                 let originalFilter = library.filter
