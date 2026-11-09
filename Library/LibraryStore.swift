@@ -28,6 +28,7 @@ final class LibraryStore {
     private(set) var tags: [TagRecord] = []
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
+    private(set) var dataRevision = 0
     private(set) var tagFocusRequest = 0
     private(set) var searchFocusRequest = 0
     private(set) var modelSuggestions: [String] = []
@@ -69,6 +70,9 @@ final class LibraryStore {
     private var liveFilePaths: [Int64: [String]] = [:]
     private var liveFilePathsTask: Task<Void, Never>?
     private var liveFilePathsGeneration = 0
+    private var filePathsByImageID: [Int64: [ImageFilePath]] = [:]
+    private var filePathsAccessOrder: [Int64] = []
+    private let filePathsCacheLimit = 64
     private var missingConfirmationInFlight: Set<String> = []
 
     var cellWidth: Double {
@@ -661,6 +665,9 @@ final class LibraryStore {
             itemsByID = Dictionary(
                 uniqueKeysWithValues: ordered.map { ($0.imageID, $0) }
             )
+            dataRevision &+= 1
+            filePathsByImageID.removeAll(keepingCapacity: true)
+            filePathsAccessOrder.removeAll(keepingCapacity: true)
             scheduleLiveFilePathsPrefetch(for: ordered)
             pruneSelection(using: ordered)
         } catch is CancellationError {
@@ -722,6 +729,40 @@ final class LibraryStore {
             itemsByID: itemsByID,
             livePathsByImageID: liveFilePaths
         )
+    }
+
+    /// インスペクタ用に、missingを含む全ファイルパスを返す。
+    func filePaths(for imageID: Int64) async -> [ImageFilePath] {
+        if let cached = filePathsByImageID[imageID] {
+            touchFilePathsCache(imageID)
+            return cached
+        }
+
+        guard let service else { return [] }
+        do {
+            let fetched = try await service.fetchFilePaths(imageIDs: [imageID])
+            let paths = fetched[imageID] ?? []
+            storeFilePaths(paths, for: imageID)
+            return paths
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
+        }
+    }
+
+    private func storeFilePaths(_ paths: [ImageFilePath], for imageID: Int64) {
+        filePathsByImageID[imageID] = paths
+        touchFilePathsCache(imageID)
+
+        while filePathsAccessOrder.count > filePathsCacheLimit {
+            let evicted = filePathsAccessOrder.removeFirst()
+            filePathsByImageID.removeValue(forKey: evicted)
+        }
+    }
+
+    private func touchFilePathsCache(_ imageID: Int64) {
+        filePathsAccessOrder.removeAll { $0 == imageID }
+        filePathsAccessOrder.append(imageID)
     }
 
     // MARK: - Missing purge
