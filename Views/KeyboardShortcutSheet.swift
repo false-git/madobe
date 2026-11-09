@@ -20,9 +20,9 @@ struct KeyboardShortcutSheet: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 20) {
                     ForEach(KeyboardShortcutCatalog.sections) { section in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 7) {
                             Text(section.title)
                                 .font(.headline)
                             ForEach(section.entries) { entry in
@@ -43,10 +43,10 @@ struct KeyboardShortcutSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .padding(20)
+                .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 600, height: 620)
+        .frame(width: 600, height: 700)
     }
 }

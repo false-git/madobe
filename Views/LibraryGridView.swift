@@ -47,11 +47,12 @@ struct LibraryGridView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            grid
+
             if library.items.isEmpty {
                 emptyState
-            } else {
-                grid
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .overlay {
@@ -398,6 +399,7 @@ struct LibraryGridView: View {
                 Button("条件をクリア") {
                     library.clearSearch()
                 }
+                .focusable(false)
             }
         } else if collectionID != nil {
             ContentUnavailableView {
