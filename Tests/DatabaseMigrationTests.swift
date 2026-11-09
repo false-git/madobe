@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Database migrations")
 struct DatabaseMigrationTests {
-    @Test("v2 creates the M3 schema and indexes")
+    @Test("current migrations create the schema and indexes")
     func createsSchema() async throws {
         let temporary = try TemporaryLibrary()
         defer { temporary.cleanup() }
@@ -69,16 +69,104 @@ struct DatabaseMigrationTests {
         #expect(imageColumns.contains("raw_parameters"))
         #expect(imageColumns.contains("metadata_state"))
         #expect(imageColumns.contains("metadata_parser_version"))
+        #expect(imageColumns.contains("media_type"))
+        #expect(imageColumns.contains("duration_ms"))
 
         let applied = try await temporary.database.pool.read { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
         }
-        #expect(applied == ["v1", "v2", "v3", "v4"])
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5"])
+    }
+
+    @Test("v4 database is backed up before v5 and keeps its data")
+    func migratesV4ToV5WithBackup() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-v5-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let queue = try DatabaseQueue(path: databaseURL.path)
+        try Migrations.v4OnlyMigrator.migrate(queue)
+        try await queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, rating, is_favorite, added_at, view_count)
+                VALUES ('v4-image', 10, 20, 'png', 3, 1, '2026-01-01T00:00:00.000Z', 2)
+                """)
+            let imageID = db.lastInsertedRowID
+            try db.execute(sql: """
+                INSERT INTO image_files
+                  (image_id, path, file_name, size, mtime, is_missing, sort_key)
+                VALUES (?, '/tmp/v4-image.png', 'v4-image.png', 100, 100, 0, 'v4')
+                """, arguments: [imageID])
+            try db.execute(sql: "INSERT INTO tags (name) VALUES ('v4-tag')")
+            let tagID = db.lastInsertedRowID
+            try db.execute(
+                sql: "INSERT INTO image_tags (image_id, tag_id) VALUES (?, ?)",
+                arguments: [imageID, tagID]
+            )
+        }
+        try queue.close()
+
+        let backupDirectory = directory.appending(
+            path: DatabaseBackup.directoryName,
+            directoryHint: .isDirectory
+        )
+        let database = try LibraryDatabase(url: databaseURL, backupDirectory: backupDirectory)
+        defer { try? database.pool.close() }
+
+        let applied = try await database.pool.read { db in
+            try Migrations.migrator.appliedIdentifiers(db).sorted()
+        }
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5"])
+
+        let row = try await database.pool.read { db -> (String, Int64?) in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT media_type, duration_ms FROM images WHERE sha256 = 'v4-image'"
+            ) else {
+                return ("", nil)
+            }
+            let mediaType: String = row["media_type"]
+            let durationMS: Int64? = row["duration_ms"]
+            return (mediaType, durationMS)
+        }
+        #expect(row.0 == "image")
+        #expect(row.1 == nil)
+
+        let item = try #require(try await database.fetchItems(filter: .all).first)
+        #expect(item.mediaType == .image)
+        #expect(item.durationMS == nil)
+        #expect(item.rating == 3)
+        #expect(item.isFavorite)
+        #expect(try await countRows(database, table: "image_tags") == 1)
+
+        let backups = try FileManager.default.contentsOfDirectory(
+            at: backupDirectory,
+            includingPropertiesForKeys: nil
+        )
+        #expect(backups.count == 1)
+    }
+
+    @Test("media_type only accepts image or video")
+    func rejectsInvalidMediaType() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        await #expect(throws: DatabaseError.self) {
+            try await temporary.database.pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO images
+                      (sha256, width, height, format, media_type, rating, is_favorite, added_at, view_count)
+                    VALUES ('invalid-media', 1, 1, 'mp4', 'audio', 0, 0, '2026-01-01T00:00:00.000Z', 0)
+                    """)
+            }
+        }
     }
 
     @Test("WAL and foreign keys are enabled")
-    func usesWALAndForeignKeys() async throws {
-        let temporary = try TemporaryLibrary()
+    func usesWALAndForeignKeys() async throws {        let temporary = try TemporaryLibrary()
         defer { temporary.cleanup() }
 
         let journalMode = try await temporary.database.pool.read { db in

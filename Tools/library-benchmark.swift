@@ -26,6 +26,7 @@ struct LibraryBenchmark {
         var seedMetadataCount = 0
         var createV1Schema = false
         var createV2Schema = false
+        var createV4Schema = false
         var migrateOnly = false
         var benchmarkMetadata = false
         var benchmarkSearch = false
@@ -82,10 +83,12 @@ struct LibraryBenchmark {
             exit(1)
         }
 
-        if options.createV1Schema || options.createV2Schema {
+        if options.createV1Schema || options.createV2Schema || options.createV4Schema {
             do {
                 try createDatabase(
-                    schema: options.createV2Schema ? .v2 : .v1,
+                    schema: options.createV4Schema
+                        ? .v4
+                        : (options.createV2Schema ? .v2 : .v1),
                     seedImageCount: options.seedImageCount
                 )
             } catch {
@@ -331,6 +334,9 @@ struct LibraryBenchmark {
             case "--create-v2":
                 options.createV2Schema = true
 
+            case "--create-v4":
+                options.createV4Schema = true
+
             case "--seed-metadata":
                 index += 1
                 guard index < CommandLine.arguments.count,
@@ -363,6 +369,7 @@ struct LibraryBenchmark {
         guard !options.folders.isEmpty
             || options.createV1Schema
             || options.createV2Schema
+            || options.createV4Schema
             || options.migrateOnly
             || options.seedMetadataCount > 0
             || options.benchmarkMetadata
@@ -377,7 +384,7 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -430,11 +437,13 @@ struct LibraryBenchmark {
     private enum CreationSchema {
         case v1
         case v2
+        case v4
 
         var name: String {
             switch self {
             case .v1: return "v1"
             case .v2: return "v2"
+            case .v4: return "v4"
             }
         }
 
@@ -442,6 +451,7 @@ struct LibraryBenchmark {
             switch self {
             case .v1: return Migrations.v1OnlyMigrator
             case .v2: return Migrations.v2OnlyMigrator
+            case .v4: return Migrations.v4OnlyMigrator
             }
         }
     }

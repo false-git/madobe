@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 
-/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4、v4はM5の範囲。
+/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4、v4はM5、v5はM6の範囲。
 /// 既存DBを壊さないよう、適用済みの版は変更しない。
 enum Migrations {
-    static let allIdentifiers = ["v1", "v2", "v3", "v4"]
+    static let allIdentifiers = ["v1", "v2", "v3", "v4", "v5"]
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -12,6 +12,7 @@ enum Migrations {
         registerV2(&migrator)
         registerV3(&migrator)
         registerV4(&migrator)
+        registerV5(&migrator)
         return migrator
     }
 
@@ -39,6 +40,16 @@ enum Migrations {
         return migrator
     }
 
+    /// テストでv4のDBを作るときだけ使う。
+    static var v4OnlyMigrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV1(&migrator)
+        registerV2(&migrator)
+        registerV3(&migrator)
+        registerV4(&migrator)
+        return migrator
+    }
+
     private static func registerV1(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v1") { db in
             try db.execute(sql: v1SQL)
@@ -61,6 +72,12 @@ enum Migrations {
     private static func registerV4(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v4") { db in
             try db.execute(sql: v4SQL)
+        }
+    }
+
+    private static func registerV5(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v5") { db in
+            try db.execute(sql: v5SQL)
         }
     }
 
@@ -212,5 +229,12 @@ enum Migrations {
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    """
+
+    private static let v5SQL = """
+    -- M6: 動画（MP4）を画像と同じライブラリで扱うための列。
+    ALTER TABLE images ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'
+      CHECK (media_type IN ('image', 'video'));
+    ALTER TABLE images ADD COLUMN duration_ms INTEGER;
     """
 }
