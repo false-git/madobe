@@ -1035,9 +1035,11 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m6-cache \
 
 2026-11-09：M6-2完了。`VideoPosterGenerator`（総時間の10%・上限1秒、失敗時は先頭へフォールバック）と`VideoDurationFormatter`、画像と動画で共通の`ThumbnailJPEGEncoder`を追加。`ThumbnailStore`にメディア種別と尺を渡し、動画は同じ内容ハッシュのディスクキャッシュにポスターを保存するようにした。旧M1キャッシュの移行は画像だけに限定。`ThumbnailCell`に右下の再生時間バッジと動画プレースホルダを追加し、`InspectorView`に再生時間とポスタープレビューを追加。`xcodebuild test`で202件成功。ポスター生成時間の単体計測、グリッドでの体感確認、実NAS上のポスター生成は未確認（M6-7／ユーザー確認待ち）。M6-2の成果物としてコミット・pushする。
 
+2026-11-09：M6-3完了。`VideoPlaybackController`（AVPlayerの読み込み・自動再生・一時停止・シーク・ループ・ミュート・終了通知・失敗状態）、`VideoPlayerView`（AVPlayerLayer）、`VideoPlaybackControls`（再生／一時停止、シークバー、現在位置／総時間、ループ、ミュート）を追加。`ViewerWindow`は動画をAVPlayerビューで表示し、`P`で再生／一時停止、画像と動画の混在した前後送り、フルスクリーン、マウス移動時の最小コントロール表示に対応した。動画は`ImageCache`の先読み対象外とし、失敗時は§7.2の条件でmissingを確定する。`xcodebuild test`で206件成功。GUIでの再生・シーク・音声・ループ・フルスクリーン、実NAS上の再生、`P`キーの実機確認はユーザー確認待ち。スライドショーでの動画の再生終了待ちはM6-4。M6-3の成果物としてコミット・pushする。
+
 - [x] M6-1 DB v5とMP4走査
 - [x] M6-2 ポスターフレームとグリッド
-- [ ] M6-3 ビューア再生
+- [x] M6-3 ビューア再生
 - [ ] M6-4 スライドショーの動画
 - [ ] M6-5 インスペクタの全パス（CR-4）
 - [ ] M6-6 キーボードショートカット一覧（CR-5）

@@ -10,6 +10,7 @@ struct ViewerWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var image: NSImage?
+    @State private var video = VideoPlaybackController()
     @State private var metadata: ImageMetadataRecord?
     @State private var isLoading = false
     @State private var navigationStart: ContinuousClock.Instant?
@@ -17,6 +18,8 @@ struct ViewerWindow: View {
     @State private var isFullScreen = false
     @State private var modeBeforeFullScreen: ImageDisplayMode?
     @State private var showsOverlayBeforeFullScreen: Bool?
+    @State private var showsFullScreenVideoControls = false
+    @State private var fullScreenControlsHideTask: Task<Void, Never>?
     @State private var showsTagEditor = false
     @State private var showsCollectionPicker = false
     @State private var viewTask: Task<Void, Never>?
@@ -78,6 +81,23 @@ struct ViewerWindow: View {
         let sourceAvailable: Bool?
     }
 
+    private struct VideoLoadRequest: Equatable {
+        let imageID: Int64?
+        let mediaType: MediaType
+        let sourcePath: String?
+        let sourceAvailable: Bool
+    }
+
+    private var videoLoadRequest: VideoLoadRequest {
+        let item = currentItem
+        return VideoLoadRequest(
+            imageID: item?.id,
+            mediaType: item?.mediaType ?? .image,
+            sourcePath: item?.sourcePath,
+            sourceAvailable: item.map { library.isSourceAvailable($0) } ?? false
+        )
+    }
+
     private func loadRequest(for size: CGSize) -> LoadRequest {
         let quantum = AppSettings.viewerResizeQuantumPoints
         let width = max(1, Int((size.width / quantum).rounded(.up)) * Int(quantum))
@@ -116,22 +136,39 @@ struct ViewerWindow: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewer.showsOverlay && !isFullScreen {
+                if viewer.showsOverlay && !isFullScreen && currentItem?.mediaType != .video {
                     bottomBar
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if currentItem?.mediaType == .video,
+                   !isFullScreen || showsFullScreenVideoControls {
+                    VideoPlaybackControls(video: video)
+                        .transition(.opacity)
                 }
             }
             .overlay(alignment: .bottom) {
                 FeedbackOverlay(feedback: library.feedback) {
                     library.dismissFeedback()
                 }
-                .padding(.bottom, isFullScreen ? 24 : 72)
+                .padding(.bottom, feedbackBottomPadding)
                 .animation(.easeInOut(duration: 0.15), value: library.feedback)
             }
             .overlay {
                 KeyEventView(onKeyDown: handleKey)
             }
+            .onContinuousHover { phase in
+                guard isFullScreen, currentItem?.mediaType == .video else { return }
+                if case .active = phase {
+                    revealFullScreenVideoControls()
+                }
+            }
             .task(id: loadRequest(for: proxy.size)) {
+                guard currentItem?.mediaType != .video else { return }
                 await load(request: loadRequest(for: proxy.size))
+            }
+            .task(id: videoLoadRequest) {
+                await loadVideo(request: videoLoadRequest)
             }
             .task(id: viewer.currentImageID) {
                 guard let imageID = viewer.currentImageID else {
@@ -174,6 +211,7 @@ struct ViewerWindow: View {
             }
         }
         .onAppear {
+            video.resetPreferences()
             if viewer.currentImageID == nil {
                 viewer.currentImageID = library.items.first?.id
             }
@@ -183,6 +221,18 @@ struct ViewerWindow: View {
             viewTask = nil
             pendingViewImageID = nil
             recordedImageID = nil
+        }
+        .onChange(of: video.status) { _, status in
+            guard case .failed = status,
+                  let item = currentItem,
+                  item.mediaType == .video,
+                  video.imageID == item.imageID,
+                  library.isSourceAvailable(item) else {
+                return
+            }
+            Task { @MainActor in
+                _ = await library.confirmMissingFromViewer(item: item)
+            }
         }
         .onChange(of: library.items) { _, items in
             guard !items.isEmpty else {
@@ -202,7 +252,13 @@ struct ViewerWindow: View {
                 showsOverlayBeforeFullScreen = viewer.showsOverlay
                 viewer.mode = .fit
                 viewer.showsOverlay = false
+                if currentItem?.mediaType == .video {
+                    revealFullScreenVideoControls()
+                }
             } else {
+                fullScreenControlsHideTask?.cancel()
+                fullScreenControlsHideTask = nil
+                showsFullScreenVideoControls = false
                 if let modeBeforeFullScreen {
                     viewer.mode = modeBeforeFullScreen
                 }
@@ -214,6 +270,9 @@ struct ViewerWindow: View {
             }
         }
         .onDisappear {
+            fullScreenControlsHideTask?.cancel()
+            fullScreenControlsHideTask = nil
+            video.stop()
             viewTask?.cancel()
             viewTask = nil
             pendingViewImageID = nil
@@ -225,7 +284,9 @@ struct ViewerWindow: View {
 
     @ViewBuilder
     private func content(size: CGSize) -> some View {
-        if let image {
+        if let item = currentItem, item.mediaType == .video {
+            videoContent(item)
+        } else if let image {
             imageView(image, in: size)
         } else if isLoading {
             ProgressView()
@@ -246,6 +307,50 @@ struct ViewerWindow: View {
             Text("表示する画像がありません")
                 .foregroundStyle(.white.opacity(0.6))
         }
+    }
+
+    @ViewBuilder
+    private func videoContent(_ item: LibraryItem) -> some View {
+        let sourceAvailable = library.isSourceAvailable(item)
+
+        ZStack {
+            if item.isMissing {
+                unavailableMessage("動画の実体がありません", icon: "video.slash")
+            } else if !sourceAvailable {
+                unavailableMessage("動画のフォルダに接続できません", icon: "wifi.slash")
+            } else {
+                VideoPlayerView(player: video.player)
+
+                switch video.status {
+                case .loading:
+                    ProgressView()
+                        .controlSize(.large)
+                case .failed(let message):
+                    unavailableMessage("動画を再生できません", icon: "exclamationmark.triangle")
+                        .help(message)
+                case .idle, .ready, .playing, .paused, .ended:
+                    EmptyView()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func unavailableMessage(_ message: String, icon: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.largeTitle)
+            Text(message)
+        }
+        .foregroundStyle(.white.opacity(0.8))
+        .allowsHitTesting(false)
+    }
+
+    private var feedbackBottomPadding: CGFloat {
+        if isFullScreen {
+            return currentItem?.mediaType == .video ? 76 : 24
+        }
+        return 72
     }
 
     @ViewBuilder
@@ -383,6 +488,8 @@ struct ViewerWindow: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 220)
+            .disabled(currentItem?.mediaType == .video)
+            .help(currentItem?.mediaType == .video ? "動画は全体フィットで表示します" : "表示モード")
 
             Button {
                 NSApp.keyWindow?.toggleFullScreen(nil)
@@ -436,6 +543,52 @@ struct ViewerWindow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
+    }
+
+    @MainActor
+    private func loadVideo(request: VideoLoadRequest) async {
+        guard request.mediaType == .video else {
+            video.stop()
+            return
+        }
+
+        image = nil
+        isLoading = false
+
+        guard let item = currentItem,
+              item.imageID == request.imageID,
+              let url = library.sourceURL(for: item) else {
+            video.stop()
+            return
+        }
+
+        let loaded = await video.load(
+            url: url,
+            imageID: item.imageID,
+            durationMS: item.durationMS
+        )
+
+        guard !Task.isCancelled, viewer.currentImageID == item.imageID else { return }
+        guard loaded else { return }
+
+        viewer.displayedImageID = item.imageID
+        slideshow.noteDisplayed(imageID: item.imageID)
+        scheduleViewRecording(for: item)
+        finishNavigationMeasurement(item: item)
+    }
+
+    private func revealFullScreenVideoControls() {
+        fullScreenControlsHideTask?.cancel()
+        showsFullScreenVideoControls = true
+        fullScreenControlsHideTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(2))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            showsFullScreenVideoControls = false
+        }
     }
 
     @MainActor
@@ -503,7 +656,7 @@ struct ViewerWindow: View {
     }
 
     private func scheduleViewRecording(for item: LibraryItem) {
-        guard image != nil,
+        guard viewer.displayedImageID == item.imageID,
               recordedImageID != item.imageID,
               pendingViewImageID != item.imageID else {
             return
@@ -558,7 +711,7 @@ struct ViewerWindow: View {
     }
 
     private func imageRequest(for item: LibraryItem) -> ImageRequest? {
-        guard library.isSourceAvailable(item) else { return nil }
+        guard item.mediaType == .image, library.isSourceAvailable(item) else { return nil }
         return ImageRequest(
             identity: item.sha256,
             sourceURL: library.sourceURL(for: item),
@@ -617,6 +770,11 @@ struct ViewerWindow: View {
             return true
         case "k":
             step(-1)
+            return true
+        case "p":
+            if currentItem?.mediaType == .video {
+                video.togglePlayPause()
+            }
             return true
         case "i":
             viewer.showsOverlay.toggle()
