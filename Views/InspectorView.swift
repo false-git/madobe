@@ -26,6 +26,7 @@ struct InspectorView: View {
 
     private func inspector(for item: LibraryItem) -> some View {
         let sourceAvailable = library.isSourceAvailable(item)
+        let paths = Self.resolvedPaths(filePaths, item: item)
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -88,12 +89,12 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    if filePaths.isEmpty {
-                        Text("実体なし")
+                    if paths.isEmpty {
+                        Text("パス情報なし")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(filePaths, id: \.path) { entry in
+                        ForEach(paths, id: \.path) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.path)
                                     .font(.caption)
@@ -218,5 +219,19 @@ struct InspectorView: View {
 
     private func previewID(for item: LibraryItem, sourceAvailable: Bool) -> String {
         "\(item.sha256)_\(sourceAvailable)_\(item.sourcePath ?? "")"
+    }
+
+    /// 全パス取得が空でも、代表パスが残っていれば実体なしとして表示する。
+    static func resolvedPaths(
+        _ filePaths: [ImageFilePath],
+        item: LibraryItem
+    ) -> [ImageFilePath] {
+        if !filePaths.isEmpty {
+            return filePaths
+        }
+        guard let path = item.sourcePath, !path.isEmpty else {
+            return []
+        }
+        return [ImageFilePath(path: path, isMissing: item.isMissing)]
     }
 }

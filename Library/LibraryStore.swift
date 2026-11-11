@@ -733,8 +733,17 @@ final class LibraryStore {
         FinderRevealPlan.make(
             targetImageIDs: imageIDs,
             itemsByID: itemsByID,
-            livePathsByImageID: liveFilePaths
+            livePathsByImageID: liveFilePaths,
+            directoryExists: Self.isDirectory
         )
+    }
+
+    private static func isDirectory(path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(
+            atPath: path,
+            isDirectory: &isDirectory
+        ) && isDirectory.boolValue
     }
 
     /// インスペクタ用に、missingを含む全ファイルパスを返す。

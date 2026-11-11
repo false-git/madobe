@@ -59,6 +59,39 @@ struct FilePathsTests {
         #expect(paths[imageID]?.isEmpty == true)
     }
 
+    @Test("inspector falls back to the representative path when the path list is empty")
+    func inspectorFallback() {
+        let item = LibraryItem(
+            imageID: 1,
+            sha256: "fallback",
+            width: 10,
+            height: 10,
+            format: "png",
+            mediaType: .image,
+            durationMS: nil,
+            rating: 0,
+            isFavorite: false,
+            addedAt: "2026-01-01T00:00:00.000Z",
+            lastViewedAt: nil,
+            viewCount: 0,
+            sourceFileID: 1,
+            sourcePath: "/photos/gone/a.png",
+            sourceFileName: "a.png",
+            sourceFolderID: nil,
+            sourceSize: 100,
+            sourceMTime: 100,
+            isMissing: true,
+            liveFileCount: 0
+        )
+
+        let resolved = InspectorView.resolvedPaths([], item: item)
+        #expect(resolved == [ImageFilePath(path: "/photos/gone/a.png", isMissing: true)])
+        #expect(InspectorView.resolvedPaths(
+            [ImageFilePath(path: "/photos/live.png", isMissing: false)],
+            item: item
+        ) == [ImageFilePath(path: "/photos/live.png", isMissing: false)])
+    }
+
     @Test("the store caches paths and invalidates them after a reload")
     @MainActor
     func storeInvalidatesCache() async throws {
