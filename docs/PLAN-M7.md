@@ -5,7 +5,7 @@
 - 前提：M6完了・mainへマージ済み。DBはv5。テスト216件。`M7` ブランチで作業する
 - 参考：`docs/PLAN-M6.md`、`docs/MEASURE-M6.md`（M6の実測と未確認項目）、`docs/PLAN-M5.md`（missing・代表ファイル選択）
 - 作成日：2026-11-11
-- 状態：M7-1完了（2026-11-11、GUI確認待ち項目あり）。M7-2以降は未着手
+- 状態：M7-2完了（2026-11-11、GUI確認待ち項目あり）。M7-3は未着手
 
 ## 1. ゴールと受け入れ
 
@@ -335,7 +335,7 @@ struct ViewerZoom: Equatable, Sendable {
 
 ### 6.4 再デコード
 
-`ImageCache.ImageRequest` に `zoomScale: CGFloat?` を追加する（既定 `nil`）。`ImageCache.image(for:displaySize:scale:mode:zoomScale:priority:)` も同じ引数を受ける。
+`ImageCache.ImageRequest` に `zoomScale: CGFloat?` を追加する（既定 `nil`）。`ImageCache.image(for:displaySize:scale:mode:priority:)` はリクエストの値を使い、ズーム時は `displaySize` が0でもデコードできるようにする。
 
 `maxPixelSize` の計算を次のように広げる。
 
@@ -680,3 +680,5 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m7-cache \
 2026-11-11：レビュー指摘を反映。`WASD` は自由ズーム中のみとし、幅フィット・原寸のScrollViewモードでは既存の2本指スワイプ／ホイールを使う。ScrollViewのスクロール位置を自由ズームへ引き継ぐ設計と `ViewerScrollOffsetReader` は削除した。SPECのパン操作表・ショートカット表・受け入れ条件も同じ前提に揃えた。
 
 2026-11-11：M7-1完了。`FolderSidebarTree`（親ディレクトリでのグループ化、同名ラベルの階層化、祖先フォルダの統合、深さ付きフラット行、子孫を含む件数ID）を追加。`SidebarView` の節順を ライブラリ → コレクション → フォルダ → タグ に変更し、グループ見出しの開閉と祖先フォルダ行の子グループ開閉を実装。`AppSettings` と `LibraryStore` に折りたたみグループIDのUserDefaults保存を追加した。`xcodegen generate` → `xcodebuild build` → `xcodebuild test` が成功し、227件のテストが通った。GUIでのクリック・開閉・コンテキストメニュー・件数表示はユーザー確認待ち。M7-1の成果物としてコミット・pushする。
+
+2026-11-11：M7-2完了。`ViewerZoom` と `ViewerZoomGeometry`（倍率クランプ、フィット倍率、アンカー固定ズーム、オフセットのクランプ、パン、スクロール倍率）を追加。`ViewerState` に `freeZoom` と解除メソッド、`ViewerZoomEventView` にピンチ／`⌘`＋スクロールのローカルモニタを追加した。`ViewerWindow` は自由ズーム描画、`⌘+`／`⌘-`／`⌘0`、ダブルクリック、上部バーの倍率表示、フルスクリーン・スライドショー・画像送りでの解除、150msデバウンス後の再デコードに対応した。`ImageCache` は `ImageRequest.zoomScale` を受け、100%未満は128pxバケット、100%以上は既存のフルデコードを使う。`xcodegen generate` → `xcodebuild build` → `xcodebuild test` が成功し、237件のテストが通った。ピンチの実操作、`⌘`＋スクロールの向き、拡大後の細部、幅フィット・原寸からズームしたときの見た目はユーザー確認待ち。M7-2の成果物としてコミット・pushする。

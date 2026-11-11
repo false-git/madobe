@@ -29,6 +29,8 @@ struct ViewerWindow: View {
     @State private var viewTask: Task<Void, Never>?
     @State private var pendingViewImageID: Int64?
     @State private var recordedImageID: Int64?
+    @State private var zoomDecodeTask: Task<Void, Never>?
+    @State private var zoomDecodeGeneration = 0
 
     /// スライドショー中は再生順、停止中はグリッドの表示順を使う。
     /// 添字アクセスは毎回作らず、必要なときだけ `orderedPlaybackItems` を作る。
@@ -83,6 +85,7 @@ struct ViewerWindow: View {
         let scale: CGFloat
         let mode: ImageDisplayMode
         let sourceAvailable: Bool?
+        let freeZoomActive: Bool
     }
 
     private struct VideoLoadRequest: Equatable {
@@ -130,7 +133,8 @@ struct ViewerWindow: View {
             height: height,
             scale: displayScale,
             mode: viewer.mode,
-            sourceAvailable: item.map { library.isSourceAvailable($0) }
+            sourceAvailable: item.map { library.isSourceAvailable($0) },
+            freeZoomActive: viewer.freeZoom != nil
         )
     }
 
@@ -174,7 +178,34 @@ struct ViewerWindow: View {
                 .animation(.easeInOut(duration: 0.15), value: library.feedback)
             }
             .overlay {
-                KeyEventView(onKeyDown: handleKey)
+                ViewerZoomEventView(
+                    isEnabled: currentItem?.mediaType == .image
+                        && !slideshow.isActive,
+                    onMagnify: { magnification, anchor in
+                        magnify(
+                            by: magnification,
+                            at: anchor,
+                            viewport: proxy.size
+                        )
+                    },
+                    onMagnifyEnded: {
+                        finishZoomInteraction()
+                    },
+                    onCommandScroll: { delta, precise, anchor in
+                        commandScroll(
+                            delta: delta,
+                            precise: precise,
+                            at: anchor,
+                            viewport: proxy.size
+                        )
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay {
+                KeyEventView { event in
+                    handleKey(event, size: proxy.size)
+                }
             }
             .onContinuousHover { phase in
                 guard isFullScreen, currentItem?.mediaType == .video else { return }
@@ -182,8 +213,14 @@ struct ViewerWindow: View {
                     revealFullScreenVideoControls()
                 }
             }
+            .onChange(of: proxy.size) { _, newSize in
+                clampZoom(to: newSize)
+            }
             .task(id: loadRequest(for: proxy.size)) {
-                guard currentItem?.mediaType != .video else { return }
+                guard currentItem?.mediaType != .video,
+                      viewer.freeZoom == nil else {
+                    return
+                }
                 await load(request: loadRequest(for: proxy.size))
             }
             .task(id: videoLoadRequest) {
@@ -252,6 +289,8 @@ struct ViewerWindow: View {
             viewTask = nil
             pendingViewImageID = nil
             recordedImageID = nil
+            viewer.resetZoom()
+            cancelZoomDecode()
         }
         .onChange(of: video.status) { _, status in
             guard case .failed = status,
@@ -272,6 +311,8 @@ struct ViewerWindow: View {
         }
         .onChange(of: slideshow.isActive) { _, active in
             if active {
+                viewer.resetZoom()
+                cancelZoomDecode()
                 if loopBeforeSlideshow == nil {
                     loopBeforeSlideshow = video.isLoopEnabled
                 }
@@ -309,6 +350,8 @@ struct ViewerWindow: View {
                 showsOverlayBeforeFullScreen = viewer.showsOverlay
                 viewer.mode = .fit
                 viewer.showsOverlay = false
+                viewer.resetZoom()
+                cancelZoomDecode()
                 if currentItem?.mediaType == .video {
                     revealFullScreenVideoControls()
                 }
@@ -316,6 +359,8 @@ struct ViewerWindow: View {
                 fullScreenControlsHideTask?.cancel()
                 fullScreenControlsHideTask = nil
                 showsFullScreenVideoControls = false
+                viewer.resetZoom()
+                cancelZoomDecode()
                 if let modeBeforeFullScreen {
                     viewer.mode = modeBeforeFullScreen
                 }
@@ -334,6 +379,8 @@ struct ViewerWindow: View {
             viewTask = nil
             pendingViewImageID = nil
             recordedImageID = nil
+            viewer.resetZoom()
+            cancelZoomDecode()
             finishNavigationMeasurement(item: nil)
             slideshow.stop()
         }
@@ -420,31 +467,54 @@ struct ViewerWindow: View {
 
     @ViewBuilder
     private func imageView(_ image: NSImage, in size: CGSize) -> some View {
-        switch viewer.mode {
-        case .fit:
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-        case .width:
-            ScrollView(.vertical) {
-                let height = size.width / max(image.size.width / max(image.size.height, 1), 0.0001)
+        Group {
+            if let zoom = viewer.freeZoom, let item = currentItem {
+                let displayed = ViewerZoomGeometry.displaySize(
+                    scale: zoom.scale,
+                    imagePixelSize: imagePixelSize(for: item),
+                    displayScale: displayScale
+                )
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: size.width, height: height)
-            }
+                    .frame(width: displayed.width, height: displayed.height)
+                    .offset(x: zoom.offset.width, y: zoom.offset.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+            } else {
+                switch viewer.mode {
+                case .fit:
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        case .actualSize:
-            ScrollView([.horizontal, .vertical]) {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: image.size.width, height: image.size.height)
+                case .width:
+                    ScrollView(.vertical) {
+                        let height = size.width / max(image.size.width / max(image.size.height, 1), 0.0001)
+                        Image(nsImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: size.width, height: height)
+                    }
+
+                case .actualSize:
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: image.size.width, height: image.size.height)
+                    }
+                }
             }
         }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            SpatialTapGesture(count: 2).onEnded { value in
+                handleDoubleTap(at: value.location, viewport: size)
+            }
+        )
     }
 
     private var topBar: some View {
@@ -482,6 +552,12 @@ struct ViewerWindow: View {
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.7))
                         .fixedSize()
+                    if let zoom = viewer.freeZoom {
+                        Text("\(zoom.percent)%")
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.7))
+                            .fixedSize()
+                    }
                 }
                 .font(.callout)
                 .frame(maxWidth: 300, alignment: .leading)
@@ -557,7 +633,10 @@ struct ViewerWindow: View {
                 "表示モード",
                 selection: Binding(
                     get: { viewer.mode },
-                    set: { viewer.mode = $0 }
+                    set: {
+                        viewer.setDisplayMode($0)
+                        cancelZoomDecode()
+                    }
                 )
             ) {
                 ForEach(ImageDisplayMode.allCases, id: \.self) { mode in
@@ -789,7 +868,7 @@ struct ViewerWindow: View {
         )
     }
 
-    private func handleKey(_ event: NSEvent) -> Bool {
+    private func handleKey(_ event: NSEvent, size: CGSize) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         // ⌃⌘F: ウィンドウのフルスクリーン切替。キーを消費している間に
@@ -799,6 +878,22 @@ struct ViewerWindow: View {
            modifiers.contains(.command),
            !modifiers.contains(.option) {
             NSApp.keyWindow?.toggleFullScreen(nil)
+            return true
+        }
+
+        if let command = zoomCommand(for: event, modifiers: modifiers),
+           currentItem?.mediaType == .image,
+           !slideshow.isActive {
+            switch command {
+            case .zoomIn:
+                stepZoom(factor: 1.25, viewport: size)
+            case .zoomOut:
+                stepZoom(factor: 1 / 1.25, viewport: size)
+            case .fit:
+                viewer.mode = .fit
+                viewer.resetZoom()
+                cancelZoomDecode()
+            }
             return true
         }
 
@@ -894,6 +989,276 @@ struct ViewerWindow: View {
         }
     }
 
+    private enum ZoomCommand {
+        case zoomIn
+        case zoomOut
+        case fit
+    }
+
+    private func zoomCommand(
+        for event: NSEvent,
+        modifiers: NSEvent.ModifierFlags
+    ) -> ZoomCommand? {
+        guard modifiers.contains(.command),
+              !modifiers.contains(.option),
+              !modifiers.contains(.control) else {
+            return nil
+        }
+
+        switch event.keyCode {
+        case 24, 69: // = / +, テンキー +
+            return .zoomIn
+        case 27, 78: // - / _, テンキー -
+            return .zoomOut
+        case 29, 82: // 0, テンキー 0
+            return .fit
+        default:
+            break
+        }
+
+        let characters = event.characters ?? ""
+        let ignoringModifiers = event.charactersIgnoringModifiers ?? ""
+        if characters.contains("+")
+            || ignoringModifiers.contains("+")
+            || ignoringModifiers.contains("=") {
+            return .zoomIn
+        }
+        if characters.contains("-") || ignoringModifiers.contains("-") {
+            return .zoomOut
+        }
+        if characters == "0" || ignoringModifiers == "0" {
+            return .fit
+        }
+        return nil
+    }
+
+    private func stepZoom(factor: CGFloat, viewport: CGSize) {
+        applyZoom(
+            factor: factor,
+            anchor: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
+            viewport: viewport
+        )
+    }
+
+    private func magnify(
+        by magnification: CGFloat,
+        at anchor: CGPoint,
+        viewport: CGSize
+    ) {
+        guard magnification.isFinite else { return }
+        applyZoom(
+            factor: max(0.01, 1 + magnification),
+            anchor: anchor,
+            viewport: viewport
+        )
+    }
+
+    private func commandScroll(
+        delta: CGFloat,
+        precise: Bool,
+        at anchor: CGPoint,
+        viewport: CGSize
+    ) {
+        guard delta.isFinite, delta != 0 else { return }
+        let factor = precise
+            ? ViewerZoomGeometry.preciseScrollFactor(for: delta)
+            : ViewerZoomGeometry.wheelScrollFactor(for: delta)
+        applyZoom(factor: factor, anchor: anchor, viewport: viewport)
+    }
+
+    private func applyZoom(
+        factor: CGFloat,
+        anchor: CGPoint,
+        viewport: CGSize
+    ) {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              !slideshow.isActive,
+              factor.isFinite,
+              factor > 0,
+              let current = currentZoom(viewport: viewport) else {
+            return
+        }
+
+        let scale = ViewerZoomGeometry.clampedScale(current.scale * factor)
+        guard scale != current.scale else { return }
+
+        let zoom = ViewerZoomGeometry.zoomed(
+            current,
+            to: scale,
+            anchor: anchor,
+            viewport: viewport,
+            imagePixelSize: imagePixelSize(for: item),
+            displayScale: displayScale
+        )
+        viewer.freeZoom = zoom
+        scheduleZoomDecode(for: item, immediate: false)
+    }
+
+    private func handleDoubleTap(at point: CGPoint, viewport: CGSize) {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              !slideshow.isActive else {
+            return
+        }
+
+        if viewer.freeZoom != nil || viewer.mode != .fit {
+            viewer.mode = .fit
+            viewer.resetZoom()
+            cancelZoomDecode()
+            return
+        }
+
+        let start = ViewerZoom(
+            scale: ViewerZoomGeometry.clampedScale(
+                baseScale(for: item, viewport: viewport)
+            ),
+            offset: .zero
+        )
+        viewer.freeZoom = ViewerZoomGeometry.zoomed(
+            start,
+            to: 1,
+            anchor: point,
+            viewport: viewport,
+            imagePixelSize: imagePixelSize(for: item),
+            displayScale: displayScale
+        )
+        viewer.mode = .actualSize
+        scheduleZoomDecode(for: item, immediate: true)
+    }
+
+    private func currentZoom(viewport: CGSize) -> ViewerZoom? {
+        guard let item = currentItem, item.mediaType == .image else {
+            return nil
+        }
+        if let zoom = viewer.freeZoom {
+            return zoom
+        }
+        return ViewerZoom(
+            scale: ViewerZoomGeometry.clampedScale(
+                baseScale(for: item, viewport: viewport)
+            ),
+            offset: .zero
+        )
+    }
+
+    private func baseScale(for item: LibraryItem, viewport: CGSize) -> CGFloat {
+        switch viewer.mode {
+        case .fit:
+            return ViewerZoomGeometry.fitScale(
+                viewport: viewport,
+                imagePixelSize: imagePixelSize(for: item),
+                displayScale: displayScale
+            )
+        case .width:
+            let pointSize = ViewerZoomGeometry.imagePointSize(
+                imagePixelSize: imagePixelSize(for: item),
+                displayScale: displayScale
+            )
+            guard pointSize.width > 0 else { return 1 }
+            return viewport.width / pointSize.width
+        case .actualSize:
+            return 1
+        }
+    }
+
+    private func imagePixelSize(for item: LibraryItem) -> CGSize {
+        CGSize(width: item.width, height: item.height)
+    }
+
+    private func clampZoom(to viewport: CGSize) {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              let zoom = viewer.freeZoom else {
+            return
+        }
+        viewer.freeZoom = ViewerZoom(
+            scale: zoom.scale,
+            offset: ViewerZoomGeometry.clampedOffset(
+                zoom.offset,
+                scale: zoom.scale,
+                viewport: viewport,
+                imagePixelSize: imagePixelSize(for: item),
+                displayScale: displayScale
+            )
+        )
+    }
+
+    private func finishZoomInteraction() {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              viewer.freeZoom != nil else {
+            return
+        }
+        scheduleZoomDecode(for: item, immediate: true)
+    }
+
+    private func scheduleZoomDecode(for item: LibraryItem, immediate: Bool) {
+        cancelZoomDecode()
+        guard item.mediaType == .image,
+              let zoom = viewer.freeZoom,
+              let sourceURL = library.sourceURL(for: item) else {
+            return
+        }
+
+        let request = ImageRequest(
+            identity: item.sha256,
+            sourceURL: sourceURL,
+            pixelSize: imagePixelSize(for: item),
+            zoomScale: zoom.scale
+        )
+        if image == nil {
+            isLoading = true
+        }
+        let scale = displayScale
+        let mode = viewer.mode
+        let imageID = item.imageID
+        let generation = zoomDecodeGeneration
+
+        zoomDecodeTask = Task { @MainActor in
+            if !immediate {
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let interval = PerformanceLog.signposter.beginInterval("viewer.zoomDecode")
+            let decoded = await ImageCache.shared.image(
+                for: request,
+                displaySize: .zero,
+                scale: scale,
+                mode: mode
+            )
+            PerformanceLog.signposter.endInterval("viewer.zoomDecode", interval)
+
+            guard !Task.isCancelled,
+                  generation == zoomDecodeGeneration,
+                  viewer.currentImageID == imageID,
+                  viewer.freeZoom != nil else {
+                return
+            }
+            isLoading = false
+            guard let decoded else { return }
+
+            image = NSImage(
+                cgImage: decoded.cgImage,
+                size: CGSize(
+                    width: decoded.pixelSize.width / scale,
+                    height: decoded.pixelSize.height / scale
+                )
+            )
+        }
+    }
+
+    private func cancelZoomDecode() {
+        zoomDecodeTask?.cancel()
+        zoomDecodeTask = nil
+        zoomDecodeGeneration += 1
+    }
+
     private func step(_ delta: Int) {
         let items = orderedPlaybackItems
         guard let currentImageID = viewer.currentImageID,
@@ -923,6 +1288,8 @@ struct ViewerWindow: View {
         let imageIDs = library.items.map(\.id)
         guard !imageIDs.isEmpty else { return }
 
+        viewer.resetZoom()
+        cancelZoomDecode()
         let startID = imageID ?? viewer.currentImageID ?? imageIDs.first
         slideshow.start(
             imageIDs: imageIDs,
