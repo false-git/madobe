@@ -575,7 +575,8 @@ final class LibraryDatabase: Sendable {
             ? LoraCoding.encode(metadata?.loras ?? [])
             : nil
         let arguments: StatementArguments = [
-            file.sha256, file.width, file.height, file.format, addedAt,
+            file.sha256, file.width, file.height, file.format,
+            file.mediaType.rawValue, file.durationMS, addedAt,
             metadata?.prompt,
             metadata?.negativePrompt,
             metadata?.seed,
@@ -586,15 +587,16 @@ final class LibraryDatabase: Sendable {
             lorasJSON,
             metadata?.rawParameters,
             file.metadataState.rawValue,
-            MetadataParserVersion.current,
+            file.metadataParserVersion,
         ]
         try db.execute(
             sql: """
                 INSERT INTO images
-                  (sha256, width, height, format, rating, is_favorite, added_at, view_count,
+                  (sha256, width, height, format, media_type, duration_ms,
+                   rating, is_favorite, added_at, view_count,
                    prompt, negative_prompt, seed, model, sampler, steps, cfg_scale,
                    loras, raw_parameters, metadata_state, metadata_parser_version)
-                VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: arguments
         )
@@ -672,6 +674,8 @@ final class LibraryDatabase: Sendable {
               i.width,
               i.height,
               i.format,
+              i.media_type,
+              i.duration_ms,
               i.rating,
               i.is_favorite,
               i.added_at,
@@ -963,6 +967,8 @@ final class LibraryDatabase: Sendable {
         let width: Int = row["width"]
         let height: Int = row["height"]
         let format: String = row["format"]
+        let mediaTypeValue: String = row["media_type"]
+        let durationMS: Int64? = row["duration_ms"]
         let rating: Int = row["rating"]
         let isFavoriteValue: Int = row["is_favorite"]
         let addedAt: String = row["added_at"]
@@ -983,6 +989,8 @@ final class LibraryDatabase: Sendable {
             width: width,
             height: height,
             format: format,
+            mediaType: MediaType(rawValue: mediaTypeValue) ?? .image,
+            durationMS: durationMS,
             rating: rating,
             isFavorite: isFavoriteValue != 0,
             addedAt: addedAt,

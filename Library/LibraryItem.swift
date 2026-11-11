@@ -9,6 +9,8 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
     let width: Int
     let height: Int
     let format: String
+    let mediaType: MediaType
+    let durationMS: Int64?
     var rating: Int
     var isFavorite: Bool
     let addedAt: String

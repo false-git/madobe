@@ -12,6 +12,7 @@ final class SlideshowController {
     private(set) var currentIndex = 0
     private(set) var message: String?
     private(set) var isTransitioning = false
+    private(set) var isWaitingForVideo = false
 
     private let defaults: UserDefaults
     private let shuffle = SessionShuffle()
@@ -21,6 +22,8 @@ final class SlideshowController {
     @ObservationIgnored private var timerGeneration = 0
     @ObservationIgnored private var isPlayable: @MainActor (Int64) -> Bool = { _ in true }
     @ObservationIgnored private var isDisplayed: @MainActor (Int64) -> Bool = { _ in false }
+    @ObservationIgnored private var mediaKind: @MainActor (Int64) -> SlideshowMediaKind = { _ in .image }
+    @ObservationIgnored private var videoDurationMS: @MainActor (Int64) -> Int64? = { _ in nil }
     @ObservationIgnored private var onShow: @MainActor (Int64) -> Void = { _ in }
     @ObservationIgnored private var onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)?
     @ObservationIgnored private var displayStart: ContinuousClock.Instant?
@@ -48,6 +51,8 @@ final class SlideshowController {
         isPlayable: @escaping @MainActor (Int64) -> Bool,
         isDisplayed: @escaping @MainActor (Int64) -> Bool = { _ in false },
         onShow: @escaping @MainActor (Int64) -> Void,
+        mediaKind: @escaping @MainActor (Int64) -> SlideshowMediaKind = { _ in .image },
+        videoDurationMS: @escaping @MainActor (Int64) -> Int64? = { _ in nil },
         onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)? = nil
     ) {
         configuration = SlideshowSettings.load(from: defaults)
@@ -56,7 +61,10 @@ final class SlideshowController {
         self.isPlayable = isPlayable
         self.isDisplayed = isDisplayed
         self.onShow = onShow
+        self.mediaKind = mediaKind
+        self.videoDurationMS = videoDurationMS
         self.onNextCollection = onNextCollection
+        isWaitingForVideo = false
 
         sequence = makeSequence(from: imageIDs, canShuffle: canShuffle)
         message = nil
@@ -98,6 +106,15 @@ final class SlideshowController {
         guard isPaused else { return }
         isPaused = false
         isPlaying = true
+        if isWaitingForVideo {
+            return
+        }
+        if let imageID = currentImageID,
+           mediaKind(imageID) == .video,
+           (videoDurationMS(imageID) ?? 0) > 0 {
+            isWaitingForVideo = true
+            return
+        }
         scheduleTimer()
     }
 
@@ -107,6 +124,7 @@ final class SlideshowController {
         isPlaying = false
         isPaused = false
         isTransitioning = false
+        isWaitingForVideo = false
         sequence = []
         currentIndex = 0
         failedIDs.removeAll()
@@ -115,11 +133,20 @@ final class SlideshowController {
     }
 
     /// 画像が表示されたらタイマーを開始する。間隔は表示完了から数える。
+    /// 動画で尺がある場合は再生終了まで待ち、タイマーを開始しない。
     func noteDisplayed(imageID: Int64) {
         guard isPlaying, !isPaused, !isTransitioning else { return }
         guard let index = sequence.firstIndex(of: imageID) else { return }
         currentIndex = index
         finishDisplayMeasurement()
+
+        if mediaKind(imageID) == .video, (videoDurationMS(imageID) ?? 0) > 0 {
+            isWaitingForVideo = true
+            stopTimer()
+            return
+        }
+
+        isWaitingForVideo = false
         scheduleTimer()
     }
 
@@ -128,6 +155,16 @@ final class SlideshowController {
         guard isPlaying, !isPaused else { return }
         guard imageID == currentImageID else { return }
         guard failedIDs.insert(imageID).inserted else { return }
+        isWaitingForVideo = false
+        finishDisplayMeasurement()
+        await advanceAutomatically()
+    }
+
+    /// スライドショー中の動画が1回再生し終わったら次へ進む。
+    func noteVideoFinished(imageID: Int64) async {
+        guard isPlaying, !isPaused, !isTransitioning else { return }
+        guard imageID == currentImageID, isWaitingForVideo else { return }
+        isWaitingForVideo = false
         finishDisplayMeasurement()
         await advanceAutomatically()
     }
@@ -135,6 +172,7 @@ final class SlideshowController {
     /// 手動送りの前にタイマーを止める。次の表示完了で数え直す。
     func noteManualAdvance() {
         guard isActive else { return }
+        isWaitingForVideo = false
         stopTimer()
     }
 
@@ -249,6 +287,7 @@ final class SlideshowController {
 
         sequence = makeSequence(from: source.imageIDs, canShuffle: source.canShuffle)
         failedIDs.removeAll()
+        isWaitingForVideo = false
 
         guard let first = firstPlayableIndex(startingAt: 0, allowWrap: true) else {
             stop(message: "再生できる画像がありません。")
@@ -267,6 +306,7 @@ final class SlideshowController {
             stop(message: "再生できる画像がありません。")
             return
         }
+        isWaitingForVideo = false
         show(index: first)
         if let imageID = currentImageID, isDisplayed(imageID) {
             noteDisplayed(imageID: imageID)
@@ -275,8 +315,15 @@ final class SlideshowController {
 
     private func show(index: Int) {
         if index == currentIndex {
-            scheduleTimer()
+            if mediaKind(sequence[index]) == .video {
+                isWaitingForVideo = true
+                beginDisplayMeasurement()
+                onShow(sequence[index])
+            } else if !isWaitingForVideo {
+                scheduleTimer()
+            }
         } else {
+            isWaitingForVideo = false
             currentIndex = index
             beginDisplayMeasurement()
             onShow(sequence[index])

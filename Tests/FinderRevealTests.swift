@@ -148,6 +148,8 @@ private func makeItem(
         width: 10,
         height: 10,
         format: "png",
+        mediaType: .image,
+        durationMS: nil,
         rating: 0,
         isFavorite: false,
         addedAt: "2026-01-01T00:00:00.000Z",

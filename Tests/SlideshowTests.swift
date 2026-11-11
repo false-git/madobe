@@ -258,4 +258,123 @@ struct SlideshowControllerTests {
         #expect(controller.sequence == [1, 2, 3])
         controller.stop()
     }
+
+    @Test("waits for a video to finish instead of using the interval")
+    func waitsForVideo() async throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = SlideshowController(defaults: defaults)
+        controller.setIntervalSeconds(1)
+
+        var shown: [Int64] = []
+        controller.start(
+            imageIDs: [1, 2],
+            startingAt: 1,
+            canShuffle: false,
+            isPlayable: { _ in true },
+            onShow: { shown.append($0) },
+            mediaKind: { _ in .video },
+            videoDurationMS: { _ in 1_000 }
+        )
+
+        controller.noteDisplayed(imageID: 1)
+        #expect(controller.isWaitingForVideo)
+
+        try await Task.sleep(for: .milliseconds(1_200))
+        #expect(shown == [1])
+
+        await controller.noteVideoFinished(imageID: 1)
+        #expect(shown == [1, 2])
+        #expect(controller.isWaitingForVideo == false)
+        controller.stop()
+    }
+
+    @Test("video without a duration falls back to the interval")
+    func videoWithoutDurationUsesTimer() async throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = SlideshowController(defaults: defaults)
+        controller.setIntervalSeconds(1)
+
+        var shown: [Int64] = []
+        controller.start(
+            imageIDs: [1, 2],
+            startingAt: 1,
+            canShuffle: false,
+            isPlayable: { _ in true },
+            onShow: { shown.append($0) },
+            mediaKind: { _ in .video },
+            videoDurationMS: { _ in nil }
+        )
+
+        controller.noteDisplayed(imageID: 1)
+        #expect(controller.isWaitingForVideo == false)
+
+        try await Task.sleep(for: .milliseconds(1_200))
+        #expect(shown == [1, 2])
+        controller.stop()
+    }
+
+    @Test("pause and resume keep waiting for video completion")
+    func pauseResumeVideo() async throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = SlideshowController(defaults: defaults)
+        controller.setIntervalSeconds(1)
+
+        var shown: [Int64] = []
+        controller.start(
+            imageIDs: [1, 2],
+            startingAt: 1,
+            canShuffle: false,
+            isPlayable: { _ in true },
+            onShow: { shown.append($0) },
+            mediaKind: { _ in .video },
+            videoDurationMS: { _ in 1_000 }
+        )
+
+        controller.noteDisplayed(imageID: 1)
+        controller.pause()
+        await controller.noteVideoFinished(imageID: 1)
+        #expect(shown == [1])
+        controller.resume()
+
+        try await Task.sleep(for: .milliseconds(1_200))
+        #expect(shown == [1])
+        #expect(controller.isWaitingForVideo)
+
+        await controller.noteVideoFinished(imageID: 1)
+        #expect(shown == [1, 2])
+        controller.stop()
+    }
+
+    @Test("a single video loops by replaying the same item")
+    func singleVideoReplays() async throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = SlideshowController(defaults: defaults)
+        controller.setEndBehavior(.loop)
+
+        var shown: [Int64] = []
+        controller.start(
+            imageIDs: [1],
+            startingAt: 1,
+            canShuffle: false,
+            isPlayable: { _ in true },
+            onShow: { shown.append($0) },
+            mediaKind: { _ in .video },
+            videoDurationMS: { _ in 1_000 }
+        )
+
+        controller.noteDisplayed(imageID: 1)
+        await controller.noteVideoFinished(imageID: 1)
+
+        #expect(shown == [1, 1])
+        #expect(controller.isWaitingForVideo)
+        controller.stop()
+    }
 }

@@ -352,8 +352,11 @@ struct ScanCoordinator: Sendable {
         let width: Int
         let height: Int
         let format: String
+        let mediaType: MediaType
+        let durationMS: Int64?
         let metadata: ParsedMetadata?
         let metadataState: MetadataState
+        let metadataParserVersion: Int
         let stat: FileStat
 
         func insert(folderID: Int64) -> ScanFileInsert {
@@ -369,8 +372,11 @@ struct ScanCoordinator: Sendable {
                 width: width,
                 height: height,
                 format: format,
+                mediaType: mediaType,
+                durationMS: durationMS,
                 metadata: metadata,
-                metadataState: metadataState
+                metadataState: metadataState,
+                metadataParserVersion: metadataParserVersion
             )
         }
     }
@@ -405,7 +411,7 @@ struct ScanCoordinator: Sendable {
             await withTaskGroup(of: PrepareOutcome.self) { group in
                 for file in chunk {
                     group.addTask {
-                        Self.prepareOne(file)
+                        await Self.prepareOne(file)
                     }
                 }
 
@@ -446,17 +452,53 @@ struct ScanCoordinator: Sendable {
         }
     }
 
-    private static func prepareOne(_ file: ScannedFile) -> PrepareOutcome {
+    private static func prepareOne(_ file: ScannedFile) async -> PrepareOutcome {
         let start = ContinuousClock.now
 
         for _ in 0..<2 {
             do {
                 let hash = try ContentHasher.hash(url: file.url)
-                guard let properties = ImagePropertiesReader.read(url: file.url) else {
-                    return .failure(
-                        PrepareFailure(path: file.path, reason: "画像を読み込めません"),
-                        start.duration(to: .now)
-                    )
+
+                let width: Int
+                let height: Int
+                let format: String
+                let mediaType: MediaType
+                let durationMS: Int64?
+                let metadata: ParsedMetadata?
+                let metadataState: MetadataState
+                let metadataParserVersion: Int
+
+                if ScanRules.isVideo(file.url) {
+                    guard let properties = await VideoPropertiesReader.read(url: file.url) else {
+                        return .failure(
+                            PrepareFailure(path: file.path, reason: "動画を読み込めません"),
+                            start.duration(to: .now)
+                        )
+                    }
+                    width = properties.width
+                    height = properties.height
+                    format = properties.format
+                    mediaType = .video
+                    durationMS = properties.durationMS
+                    metadata = nil
+                    metadataState = .none
+                    metadataParserVersion = 0
+                } else {
+                    guard let properties = ImagePropertiesReader.read(url: file.url) else {
+                        return .failure(
+                            PrepareFailure(path: file.path, reason: "画像を読み込めません"),
+                            start.duration(to: .now)
+                        )
+                    }
+                    width = properties.width
+                    height = properties.height
+                    format = properties.format
+                    mediaType = .image
+                    durationMS = nil
+                    let parsed = readMetadata(at: file.url, format: properties.format)
+                    metadata = parsed.metadata
+                    metadataState = parsed.state
+                    metadataParserVersion = MetadataParserVersion.current
                 }
 
                 let after = try FileStat.read(at: file.url)
@@ -464,15 +506,17 @@ struct ScanCoordinator: Sendable {
                     continue
                 }
 
-                let metadata = readMetadata(at: file.url, format: properties.format)
                 let prepared = PreparedScanFile(
                     file: file,
                     sha256: hash.sha256,
-                    width: properties.width,
-                    height: properties.height,
-                    format: properties.format,
-                    metadata: metadata.metadata,
-                    metadataState: metadata.state,
+                    width: width,
+                    height: height,
+                    format: format,
+                    mediaType: mediaType,
+                    durationMS: durationMS,
+                    metadata: metadata,
+                    metadataState: metadataState,
+                    metadataParserVersion: metadataParserVersion,
                     stat: after
                 )
                 return .success(prepared, start.duration(to: .now))

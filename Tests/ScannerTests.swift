@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Madobe
@@ -162,6 +163,117 @@ struct ScannerTests {
         #expect(fileCount == 4)
     }
 
+    @Test("registers MP4 alongside images with media type and duration")
+    func registersVideosAlongsideImages() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "library")
+        try TestImageFactory.writePNG(at: folderURL.appending(path: "a.png"), red: 0.1)
+        try await TestVideoFactory.writeMP4(
+            at: folderURL.appending(path: "clip.mp4"),
+            width: 32,
+            height: 18,
+            durationSeconds: 0.5
+        )
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        let summary = try await scan(folder: folder, database: temporary.database)
+
+        #expect(summary.filesSeen == 2)
+        #expect(summary.filesHashed == 2)
+        #expect(summary.insertedImages == 2)
+        #expect(summary.insertedFiles == 2)
+        #expect(summary.errorCount == 0)
+
+        let items = try await temporary.database.fetchItems(filter: .all)
+        #expect(items.count == 2)
+        let video = try #require(items.first { $0.mediaType == .video })
+        let image = try #require(items.first { $0.mediaType == .image })
+
+        #expect(video.format == "mp4")
+        #expect(video.width == 32)
+        #expect(video.height == 18)
+        let durationMS = try #require(video.durationMS)
+        #expect(durationMS >= 400 && durationMS <= 700)
+        #expect(image.durationMS == nil)
+        #expect(image.mediaType == .image)
+
+        let metadata = try #require(
+            try await temporary.database.fetchMetadata(imageID: video.imageID)
+        )
+        #expect(metadata.state == .none)
+        #expect(metadata.parserVersion == 0)
+        #expect(metadata.prompt == nil)
+        #expect(metadata.rawParameters == nil)
+    }
+
+    @Test("applies the video rotation transform to stored dimensions")
+    func storesRotatedVideoDimensions() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "library")
+        try await TestVideoFactory.writeMP4(
+            at: folderURL.appending(path: "rotated.mp4"),
+            width: 32,
+            height: 18,
+            durationSeconds: 0.2,
+            transform: CGAffineTransform(rotationAngle: .pi / 2)
+        )
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        _ = try await scan(folder: folder, database: temporary.database)
+
+        let item = try #require(try await temporary.database.fetchItems(filter: .all).first)
+        #expect(item.mediaType == .video)
+        #expect(item.width == 18)
+        #expect(item.height == 32)
+    }
+
+    @Test("records an unreadable MP4 as a scan error without registering it")
+    func rejectsUnreadableVideo() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "library")
+        try Data("not a video".utf8).write(to: folderURL.appending(path: "broken.mp4"))
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        let summary = try await scan(folder: folder, database: temporary.database)
+
+        #expect(summary.filesSeen == 1)
+        #expect(summary.filesHashed == 0)
+        #expect(summary.insertedImages == 0)
+        #expect(summary.insertedFiles == 0)
+        #expect(summary.errorCount == 1)
+        #expect(try await temporary.database.fetchItems(filter: .all).isEmpty)
+    }
+
+    @Test("marks a deleted video missing without touching images")
+    func marksDeletedVideoMissing() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "library")
+        try TestImageFactory.writePNG(at: folderURL.appending(path: "a.png"), red: 0.1)
+        let videoURL = folderURL.appending(path: "clip.mp4")
+        try await TestVideoFactory.writeMP4(at: videoURL, durationSeconds: 0.2)
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        _ = try await scan(folder: folder, database: temporary.database)
+        try FileManager.default.removeItem(at: videoURL)
+
+        let second = try await scan(folder: folder, database: temporary.database)
+        #expect(second.missingFiles == 1)
+
+        let items = try await temporary.database.fetchItems(filter: .all)
+        let video = try #require(items.first { $0.mediaType == .video })
+        let image = try #require(items.first { $0.mediaType == .image })
+        #expect(video.isMissing)
+        #expect(!image.isMissing)
+    }
+
     @Test("skipping existing paths makes a second scan non-destructive")
     func secondScanSkipsExistingPaths() async throws {
         let temporary = try TemporaryLibrary()
@@ -205,6 +317,15 @@ struct ScannerTests {
         let expected = PathNormalizer.filePath(fileURL)
         #expect(item.sourcePath == expected)
         #expect(item.sourcePath == item.sourcePath?.precomposedStringWithCanonicalMapping)
+    }
+
+    @Test("recognizes mp4 as a supported video")
+    func recognizesVideoExtension() {
+        #expect(ScanRules.isSupportedFileName("clip.MP4"))
+        #expect(ScanRules.isVideoFileName("clip.mp4"))
+        #expect(ScanRules.isVideoFileName("clip.MP4"))
+        #expect(!ScanRules.isVideoFileName("image.png"))
+        #expect(!ScanRules.isSupportedFileName("movie.mov"))
     }
 
     @Test("sort keys order numbers naturally")

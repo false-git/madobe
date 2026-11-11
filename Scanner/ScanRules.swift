@@ -3,8 +3,10 @@ import Foundation
 /// 走査対象の規則。M1のフォルダ直読みとM2のスキャナで共有する。
 enum ScanRules {
     static let supportedExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "heic", "gif",
+        "png", "jpg", "jpeg", "webp", "heic", "gif", "mp4",
     ]
+
+    static let videoExtensions: Set<String> = ["mp4"]
 
     /// Finderのパッケージ判定を全再現はできないため、画像ライブラリで遭遇しうる拡張子だけ扱う。
     static let packageExtensions: Set<String> = [
@@ -18,6 +20,14 @@ enum ScanRules {
 
     static func isSupportedFileName(_ name: String) -> Bool {
         supportedExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    static func isVideo(_ url: URL) -> Bool {
+        isVideoFileName(url.lastPathComponent)
+    }
+
+    static func isVideoFileName(_ name: String) -> Bool {
+        videoExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
     static func isHidden(_ url: URL) -> Bool {

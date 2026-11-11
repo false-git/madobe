@@ -21,6 +21,8 @@ final class ThumbnailStore: @unchecked Sendable {
         sourcePath: String?,
         sourceSize: Int64?,
         sourceMTime: Double?,
+        durationMS: Int64?,
+        mediaType: MediaType,
         size: ThumbnailSize,
         isSourceAvailable: Bool
     ) async -> Data? {
@@ -35,7 +37,10 @@ final class ThumbnailStore: @unchecked Sendable {
             return diskData
         }
 
-        if let sourcePath, let sourceSize, let sourceMTime {
+        if mediaType == .image,
+           let sourcePath,
+           let sourceSize,
+           let sourceMTime {
             let legacyKey = LegacyThumbnailKey.make(
                 path: sourcePath,
                 size: sourceSize,
@@ -53,9 +58,21 @@ final class ThumbnailStore: @unchecked Sendable {
             return nil
         }
 
-        let generated = await Task.detached(priority: .userInitiated) {
-            ThumbnailGenerator.generateJPEG(for: sourceURL, longEdge: size.longEdge)
-        }.value
+        let generated: Data?
+        switch mediaType {
+        case .image:
+            generated = await Task.detached(priority: .userInitiated) {
+                ThumbnailGenerator.generateJPEG(for: sourceURL, longEdge: size.longEdge)
+            }.value
+        case .video:
+            generated = await Task.detached(priority: .utility) {
+                await VideoPosterGenerator.generateJPEG(
+                    for: sourceURL,
+                    longEdge: size.longEdge,
+                    durationMS: durationMS
+                )
+            }.value
+        }
 
         guard let data = generated else { return nil }
 

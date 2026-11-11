@@ -33,6 +33,8 @@ func insertImage(
     width: Int = 10,
     height: Int = 10,
     format: String = "png",
+    mediaType: String = "image",
+    durationMS: Int64? = nil,
     rating: Int = 0,
     isFavorite: Bool = false,
     addedAt: String = "2026-01-01T00:00:00.000Z",
@@ -41,13 +43,13 @@ func insertImage(
 ) async throws -> Int64 {
     try await database.pool.write { db in
         let arguments: StatementArguments = [
-            sha256, width, height, format, rating, isFavorite,
+            sha256, width, height, format, mediaType, durationMS, rating, isFavorite,
             addedAt, lastViewedAt, viewCount,
         ]
         try db.execute(sql: """
             INSERT INTO images
-              (sha256, width, height, format, rating, is_favorite, added_at, last_viewed_at, view_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (sha256, width, height, format, media_type, duration_ms, rating, is_favorite, added_at, last_viewed_at, view_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: arguments)
         return db.lastInsertedRowID
     }

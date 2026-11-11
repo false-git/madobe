@@ -13,8 +13,11 @@ struct ScanFileInsert: Sendable, Equatable {
     let width: Int
     let height: Int
     let format: String
+    let mediaType: MediaType
+    let durationMS: Int64?
     let metadata: ParsedMetadata?
     let metadataState: MetadataState
+    let metadataParserVersion: Int
 }
 
 /// 既存の `image_files` 行。差分判定に使う。

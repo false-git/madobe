@@ -6,6 +6,11 @@ struct SlideshowSequenceSource: Sendable, Equatable {
     let canShuffle: Bool
 }
 
+enum SlideshowMediaKind: Sendable, Equatable {
+    case image
+    case video
+}
+
 /// スライドショーの自動送り候補を計算する純粋関数。
 enum SlideshowEngine {
     /// 現在位置より後の候補を順に返す。ループのときだけ先頭へ戻る。

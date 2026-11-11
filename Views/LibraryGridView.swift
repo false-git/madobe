@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LibraryGridView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(KeyboardHelpState.self) private var keyboardHelp
     @Environment(\.displayScale) private var displayScale
     @AppStorage(AppSettings.gridScrollMultiplierKey)
     private var gridScrollMultiplier = AppSettings.defaultGridScrollMultiplier
@@ -46,11 +47,12 @@ struct LibraryGridView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            grid
+
             if library.items.isEmpty {
                 emptyState
-            } else {
-                grid
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .overlay {
@@ -295,12 +297,20 @@ struct LibraryGridView: View {
             return false
         }
 
-        guard let item = library.selectedItem else {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
             return false
         }
 
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
+        if KeyboardShortcutTrigger.shouldPresentHelp(
+            characters: event.characters,
+            isTextInput: firstResponder is NSTextView
+        ) {
+            keyboardHelp.present(from: event.window?.windowNumber ?? 0)
+            return true
+        }
+
+        guard let item = library.selectedItem else {
             return false
         }
 
@@ -389,6 +399,7 @@ struct LibraryGridView: View {
                 Button("条件をクリア") {
                     library.clearSearch()
                 }
+                .focusable(false)
             }
         } else if collectionID != nil {
             ContentUnavailableView {

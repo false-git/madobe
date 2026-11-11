@@ -33,6 +33,8 @@ struct ImageRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifi
     var width: Int
     var height: Int
     var format: String
+    var mediaType: String
+    var durationMS: Int64?
     var rating: Int
     var isFavorite: Bool
     var addedAt: String
@@ -56,6 +58,8 @@ struct ImageRecord: Codable, FetchableRecord, MutablePersistableRecord, Identifi
         case width
         case height
         case format
+        case mediaType = "media_type"
+        case durationMS = "duration_ms"
         case rating
         case isFavorite = "is_favorite"
         case addedAt = "added_at"

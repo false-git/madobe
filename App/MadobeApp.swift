@@ -6,6 +6,7 @@ struct MadobeApp: App {
     @State private var library = LibraryStore()
     @State private var viewer = ViewerState()
     @State private var slideshow = SlideshowController()
+    @State private var keyboardHelp = KeyboardHelpState()
 
     init() {
         // このアプリはウィンドウタブを使わない。標準の「Tab Barを表示」も不要。
@@ -19,6 +20,7 @@ struct MadobeApp: App {
                 .environment(library)
                 .environment(viewer)
                 .environment(slideshow)
+                .environment(keyboardHelp)
         }
         .defaultSize(width: 1_200, height: 800)
         .commands {
@@ -55,6 +57,15 @@ struct MadobeApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(library.folders.isEmpty || library.isScanning)
             }
+
+            CommandGroup(after: .help) {
+                Button("キーボードショートカット") {
+                    let windowNumber = NSApp.keyWindow?.sheetParent?.windowNumber
+                        ?? NSApp.keyWindow?.windowNumber
+                        ?? 0
+                    keyboardHelp.present(from: windowNumber)
+                }
+            }
         }
 
         Window("ビューア", id: "viewer") {
@@ -62,6 +73,7 @@ struct MadobeApp: App {
                 .environment(library)
                 .environment(viewer)
                 .environment(slideshow)
+                .environment(keyboardHelp)
         }
         .defaultSize(width: 1_200, height: 800)
         .defaultLaunchBehavior(.suppressed)

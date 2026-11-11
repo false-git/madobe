@@ -21,6 +21,8 @@ struct ThumbnailCell: View {
         let sourcePath: String?
         let sourceSize: Int64?
         let sourceMTime: Double?
+        let mediaType: MediaType
+        let durationMS: Int64?
     }
 
     var body: some View {
@@ -74,6 +76,23 @@ struct ThumbnailCell: View {
                 .padding(4)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if item.mediaType == .video {
+                HStack(spacing: 3) {
+                    Image(systemName: "play.fill")
+                    if let duration = VideoDurationFormatter.string(milliseconds: item.durationMS) {
+                        Text(duration)
+                            .monospacedDigit()
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(4)
+            }
+        }
         .overlay {
             if isSelected {
                 RoundedRectangle(cornerRadius: 4)
@@ -115,6 +134,8 @@ struct ThumbnailCell: View {
                 sourcePath: item.sourcePath,
                 sourceSize: item.sourceSize,
                 sourceMTime: item.sourceMTime,
+                durationMS: item.durationMS,
+                mediaType: item.mediaType,
                 size: longEdge,
                 isSourceAvailable: isSourceAvailable
             ), let loaded = NSImage(data: data) else {
@@ -135,7 +156,9 @@ struct ThumbnailCell: View {
             isMissing: item.isMissing,
             sourcePath: item.sourcePath,
             sourceSize: item.sourceSize,
-            sourceMTime: item.sourceMTime
+            sourceMTime: item.sourceMTime,
+            mediaType: item.mediaType,
+            durationMS: item.durationMS
         )
     }
 
@@ -157,6 +180,9 @@ struct ThumbnailCell: View {
         }
         if !isSourceAvailable {
             return "wifi.slash"
+        }
+        if item.mediaType == .video {
+            return "video"
         }
         return "exclamationmark.triangle"
     }
@@ -186,6 +212,12 @@ struct ThumbnailCell: View {
             item.sourceFileName ?? "実体なし",
             "\(item.width) × \(item.height)",
         ]
+        if item.mediaType == .video {
+            lines.append("動画")
+            if let duration = VideoDurationFormatter.string(milliseconds: item.durationMS) {
+                lines.append("再生時間 \(duration)")
+            }
+        }
         if item.isMissing {
             lines.append("実体なし")
         } else if !isSourceAvailable {

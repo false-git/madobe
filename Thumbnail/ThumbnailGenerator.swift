@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import UniformTypeIdentifiers
 
 enum ThumbnailGenerator {
     /// 元画像をフルデコードせず、長辺 `longEdge` のJPEGサムネイルを作る。
@@ -22,21 +21,6 @@ enum ThumbnailGenerator {
             return nil
         }
 
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            output,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            return nil
-        }
-
-        let destinationOptions = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
-        CGImageDestinationAddImage(destination, image, destinationOptions)
-        guard CGImageDestinationFinalize(destination) else {
-            return nil
-        }
-        return output as Data
+        return ThumbnailJPEGEncoder.encode(image, quality: quality)
     }
 }

@@ -6,6 +6,7 @@ struct InspectorView: View {
 
     @State private var preview: NSImage?
     @State private var metadata: ImageMetadataRecord?
+    @State private var filePaths: [ImageFilePath] = []
     @State private var isLoadingMetadata = false
 
     var body: some View {
@@ -73,19 +74,41 @@ struct InspectorView: View {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
                     detailRow("寸法", "\(item.width) × \(item.height)")
                     detailRow("形式", item.format.uppercased())
+                    if item.mediaType == .video {
+                        detailRow(
+                            "再生時間",
+                            VideoDurationFormatter.string(milliseconds: item.durationMS) ?? "-"
+                        )
+                    }
                     detailRow("状態", statusLabel(for: item, sourceAvailable: sourceAvailable))
                 }
 
-                if let path = item.sourcePath {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("パス")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("パス")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if filePaths.isEmpty {
+                        Text("実体なし")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(path)
-                            .font(.caption)
-                            .textSelection(.enabled)
-                            .lineLimit(6)
-                            .truncationMode(.middle)
+                    } else {
+                        ForEach(filePaths, id: \.path) { entry in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.path)
+                                    .font(.caption)
+                                    .textSelection(.enabled)
+                                    .lineLimit(3)
+                                    .truncationMode(.middle)
+                                    .foregroundStyle(entry.isMissing ? Color.secondary : Color.primary)
+                                if entry.isMissing {
+                                    Text("実体なし")
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
 
@@ -108,6 +131,12 @@ struct InspectorView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .task(id: "\(item.imageID)_\(library.dataRevision)") {
+            filePaths = []
+            let paths = await library.filePaths(for: item.imageID)
+            guard !Task.isCancelled else { return }
+            filePaths = paths
+        }
         .task(id: item.imageID) {
             metadata = nil
             isLoadingMetadata = true
@@ -129,6 +158,8 @@ struct InspectorView: View {
                 sourcePath: item.sourcePath,
                 sourceSize: item.sourceSize,
                 sourceMTime: item.sourceMTime,
+                durationMS: item.durationMS,
+                mediaType: item.mediaType,
                 size: .large,
                 isSourceAvailable: sourceAvailable
             ) else {
@@ -152,7 +183,9 @@ struct InspectorView: View {
             } else {
                 Image(systemName: item.isMissing
                     ? "photo.badge.exclamationmark"
-                    : (sourceAvailable ? "photo" : "wifi.slash"))
+                    : (sourceAvailable
+                        ? (item.mediaType == .video ? "video" : "photo")
+                        : "wifi.slash"))
                     .font(.title)
                     .foregroundStyle(.tertiary)
             }
