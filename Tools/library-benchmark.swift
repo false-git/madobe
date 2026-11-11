@@ -21,6 +21,7 @@ struct LibraryBenchmark {
         var allowsMassMissing = false
         var benchmarkFilters = false
         var benchmarkSorts = false
+        var benchmarkP95 = false
         var enumerateOnly = false
         var collectionCount = 0
         var collectionSize = 0
@@ -248,6 +249,10 @@ struct LibraryBenchmark {
                 try await runSortBenchmark(database)
             }
 
+            if options.benchmarkP95 {
+                try await runP95Benchmarks(database)
+            }
+
             if options.collectionCount > 0 {
                 try await runCollectionBenchmark(
                     database,
@@ -312,6 +317,9 @@ struct LibraryBenchmark {
 
             case "--sorts":
                 options.benchmarkSorts = true
+
+            case "--p95":
+                options.benchmarkP95 = true
 
             case "--repair":
                 index += 1
@@ -439,6 +447,7 @@ struct LibraryBenchmark {
             || options.benchmarkSearch
             || options.benchmarkFilters
             || options.benchmarkSorts
+            || options.benchmarkP95
             || options.repairCount > 0
             || options.purgeCount > 0 else {
             throw BenchmarkError.noFolders
@@ -447,8 +456,124 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4|--create-v5] [--posters <folder>] [--zoom-decode <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--p95] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4|--create-v5] [--posters <folder>] [--zoom-decode <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
+    }
+
+    private static func runP95Benchmarks(_ database: LibraryDatabase) async throws {
+        let folders = try await database.fetchFolders()
+        let tags = try await database.fetchTags()
+
+        var filters: [(name: String, filter: LibraryFilter)] = [
+            ("all", .all),
+            ("favorites", .favorites),
+            ("rating4", .ratingAtLeast(4)),
+            ("recentlyAdded", .recentlyAdded),
+            ("recentlyViewed", .recentlyViewed),
+            ("missing", .missing),
+        ]
+        if let id = folders.first?.id {
+            filters.append(("folder", .folder(id)))
+        }
+        if let id = tags.first?.id {
+            filters.append(("tag", .tag(id)))
+        }
+
+        for entry in filters {
+            _ = try await database.fetchItems(filter: entry.filter)
+            var samples: [Double] = []
+            for _ in 0..<30 {
+                let start = ContinuousClock.now
+                _ = try await database.fetchItems(filter: entry.filter)
+                samples.append(milliseconds(start.duration(to: .now)))
+            }
+            let items = try await database.fetchItems(filter: entry.filter)
+            let count = try await database.fetchCount(filter: entry.filter)
+            samples.sort()
+            print(String(
+                format: "p95 filter %@: items=%d count=%d n=%d median=%.1fms p95=%.1fms max=%.1fms",
+                entry.name,
+                items.count,
+                count,
+                samples.count,
+                samples[samples.count / 2],
+                percentile(samples, 95),
+                samples.last ?? 0
+            ))
+        }
+
+        let queries: [(String, LibraryQuery)] = [
+            ("prompt", LibraryQuery(searchText: "bench")),
+            ("prompt2", LibraryQuery(searchText: "masterpiece")),
+            ("model", LibraryQuery(model: "model-0")),
+            ("seed", LibraryQuery(seed: 1_000)),
+            ("lora", LibraryQuery(loraName: "lora-1")),
+            ("rating4", LibraryQuery(minimumRating: 4)),
+            ("combined", LibraryQuery(
+                searchText: "bench",
+                model: "model-0",
+                minimumRating: 4
+            )),
+        ]
+
+        for (name, query) in queries {
+            _ = try await database.fetchItems(query: query)
+            var samples: [Double] = []
+            for _ in 0..<30 {
+                let start = ContinuousClock.now
+                _ = try await database.fetchItems(query: query)
+                samples.append(milliseconds(start.duration(to: .now)))
+            }
+            let items = try await database.fetchItems(query: query)
+            let count = try await database.fetchCount(query: query)
+            samples.sort()
+            print(String(
+                format: "p95 search %@: items=%d count=%d n=%d median=%.1fms p95=%.1fms max=%.1fms",
+                name,
+                items.count,
+                count,
+                samples.count,
+                samples[samples.count / 2],
+                percentile(samples, 95),
+                samples.last ?? 0
+            ))
+        }
+
+        let sorts: [(name: String, order: LibrarySortOrder)] = [
+            ("fileName", .fileName),
+            ("addedAtDesc", .addedAt),
+            ("addedAtAsc", .addedAtAscending),
+            ("fileDateDesc", .fileDate),
+            ("fileDateAsc", .fileDateAscending),
+            ("rating", .rating),
+        ]
+
+        for entry in sorts {
+            _ = try await database.fetchItems(filter: .all, sort: entry.order)
+            var samples: [Double] = []
+            for _ in 0..<30 {
+                let start = ContinuousClock.now
+                _ = try await database.fetchItems(filter: .all, sort: entry.order)
+                samples.append(milliseconds(start.duration(to: .now)))
+            }
+            let items = try await database.fetchItems(filter: .all, sort: entry.order)
+            samples.sort()
+            print(String(
+                format: "p95 sort %@: items=%d n=%d median=%.1fms p95=%.1fms max=%.1fms",
+                entry.name,
+                items.count,
+                samples.count,
+                samples[samples.count / 2],
+                percentile(samples, 95),
+                samples.last ?? 0
+            ))
+        }
+    }
+
+    private static func percentile(_ sortedValues: [Double], _ percentile: Double) -> Double {
+        guard !sortedValues.isEmpty else { return 0 }
+        let rank = Int(ceil(percentile / 100 * Double(sortedValues.count))) - 1
+        return sortedValues[min(max(rank, 0), sortedValues.count - 1)]
     }
 
     private static func runFilterBenchmark(_ database: LibraryDatabase) async throws {
@@ -825,7 +950,7 @@ struct LibraryBenchmark {
                 }()
 
                 var samples: [Double] = []
-                for _ in 0..<3 {
+                for _ in 0..<20 {
                     let start = ContinuousClock.now
                     let decoded: DecodedImage?
                     if let maxPixelSize {
@@ -862,10 +987,11 @@ struct LibraryBenchmark {
             guard !values.isEmpty else { continue }
             let median = values[values.count / 2]
             print(String(
-                format: "zoom-decode summary: condition=%@ count=%d median=%.1fms min=%.1fms max=%.1fms",
+                format: "zoom-decode summary: condition=%@ count=%d median=%.1fms p95=%.1fms min=%.1fms max=%.1fms",
                 condition.label,
                 values.count,
                 median,
+                percentile(values, 95),
                 values.first ?? 0,
                 values.last ?? 0
             ))

@@ -1,10 +1,10 @@
 # M7 実測メモ：サイドバーの整理とビューアの連続ズーム
 
-- 計測日：2026-11-11
+- 計測日：2026-11-11〜12（M7-5は2026-11-12）
 - 対象：`M7` ブランチ（M7-1〜M7-4完了時点）
-- 環境：MacBook Air（Apple Silicon、32GB RAM）、ローカルSSD。macOS 27.2。NASは未接続のため未計測
+- 環境：MacBook Air（Apple Silicon、32GB RAM）、ローカルSSD。macOS 27.2。M7-5ではSMBのNASに接続して計測
 - ビルド：`xcodegen generate` → `xcodebuild build` → `xcodebuild test`。ベンチはRelease
-- 数値：特に断らない限り3回の中央値。3回未満の項目はその旨を記す
+- 数値：特に断らない限り反復計測の中央値。p95はnearest-rankで算出。サンプル数は各表に記す
 
 ## 1. 結果の要約
 
@@ -30,7 +30,16 @@
 | v6適用後の再オープン（21,622画像） | 3.8 / 3.7 / 3.8ms（中央値3.8ms） | 起動を悪化させない | 目標内 |
 | M7-4 一覧「すべて」（21,622画像） | 88.1ms（98.3 / 86.5 / 88.1） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
 | M7-4 一覧「フォルダ」 | 87.2ms（87.2 / 86.3 / 90.0） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
-| M7-4 プロンプト検索 | 87.1ms（98.1 / 87.1 / 86.8） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
+| M7-4 プロンプト検索 | 87.1ms（98.1 / 87.1 / 86.8） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内 |
+| ビューア送り ローカル（n=50） | p50 8.9ms / p95 12.4ms / max 14.2ms | p95 50ms以内 | 目標内 |
+| ビューア送り NAS（n=50） | p50 10.6ms / p95 26.2ms / max 43.9ms | p95 50ms以内 | 目標内 |
+| M7-5 一覧「すべて」p95（n=30） | p50 81.0ms / p95 84.3ms | p95 150ms以内 | 目標内 |
+| M7-5 一覧「フォルダ」p95（n=30） | p50 82.3ms / p95 82.8ms | p95 150ms以内 | 目標内 |
+| M7-5 プロンプト検索p95（n=30） | p50 80.9ms / p95 86.5ms | p95 150ms以内 | 目標内 |
+| M7-5 並び「★」p95（n=30） | p50 93.9ms / p95 94.9ms | p95 150ms以内 | 目標内 |
+| NASズームデコード 25%（大画像、n=60） | p50 209.5ms / p95 396.0ms | 実測を記録 | 記録のみ |
+| NASズームデコード 50%（大画像、n=60） | p50 198.7ms / p95 381.7ms | 実測を記録 | 記録のみ |
+| NASズームデコード 100%（大画像、n=60） | p50 150.9ms / p95 289.6ms | 実測を記録 | 記録のみ |
 | テスト | 243件成功 | 既存回帰なし | 成功 |
 
 補足：
@@ -42,7 +51,7 @@
 - ズームデコードは`ImageDecoder`を直接呼び、メモリキャッシュなしで測った。ビューアの実表示ではキャッシュヒットで短くなる場合がある
 - 100%は実装上フルデコードと同じ経路になるため、「100%」と「フル」を分けずに1条件で測った
 - ズームデコードは25%・50%より100%の方が速い結果になった。生成画像とImageIOのサムネイル生成経路の影響と考えられるが、原因は特定していない
-- NAS上のズームデコードは未計測
+- NAS上のズームデコードは、M7-5で実画像と同一の大画像コピーの両方を計測した（§2.7）
 
 ## 2. 計測手順と生データ
 
@@ -166,6 +175,87 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 - キーボードショートカット一覧の期待値更新：既存テスト内
 - M7-4：v5→v6移行1件、上書き孤児化1件、複数行がある場合の非記録1件、ファイル行が戻ったときのNULL化（既存の上書きテスト内）
 
+### 2.5 M7-5 ビューア送り（ローカル／NAS）
+
+M2-6と同じ方法を使った。ビューアを開き、先読みが効いた状態で `→` を50回入力し、`MADOBE_PERF=1` の `viewer.navigation` を集計した。
+
+- ローカル：1,600×1,200の生成PNG 60枚をローカルSSDの一時フォルダに置き、走査したDBで計測
+- NAS：実ライブラリDBのコピーから動画と孤児行を除いたDBを使い、画像本体はNASから読んだ。ローカル計測とは画像セットが異なる
+- キー間隔：0.25秒
+- p95：nearest-rank
+
+| 条件 | n | p50 | p95 | max | 最小 |
+| --- | --- | --- | --- | --- | --- |
+| ローカルSSD | 50 | 8.9ms | 12.4ms | 14.2ms | 3.6ms |
+| NAS（SMB） | 50 | 10.6ms | 26.2ms | 43.9ms | 5.7ms |
+
+どちらもp95 50ms以内。NASの最初の3サンプルは43.9ms、31.3ms、26.2msで、先読みが温まる前の値。M2-6の参考値（ローカルp95 7.2ms、NAS p95 6.9ms）とは画像セットと解像度が異なるため、単純比較しない。
+
+### 2.6 M7-5 既存回帰のp95
+
+`MadobeBench --p95` を追加し、各クエリをウォームアップ1回＋30回実行してp95を出した。21,622画像のv6 DBを使用。
+
+```text
+p95 filter all:            items=21622 n=30 median=81.0ms p95=84.3ms max=86.2ms
+p95 filter favorites:      items=0     n=30 median=0.0ms  p95=0.1ms  max=0.1ms
+p95 filter rating4:        items=7206  n=30 median=31.1ms p95=31.8ms max=32.1ms
+p95 filter recentlyAdded:  items=200   n=30 median=0.9ms  p95=1.0ms  max=1.0ms
+p95 filter recentlyViewed: items=0     n=30 median=0.2ms  p95=0.2ms  max=0.2ms
+p95 filter missing:        items=0     n=30 median=2.7ms  p95=2.7ms  max=2.7ms
+p95 filter folder:         items=21622 n=30 median=82.3ms p95=82.8ms max=83.2ms
+p95 search prompt:         items=21622 n=30 median=80.9ms p95=86.5ms max=86.9ms
+p95 search prompt2:        items=21622 n=30 median=80.8ms p95=81.8ms max=81.8ms
+p95 search model:          items=2163  n=30 median=9.8ms  p95=10.0ms max=10.1ms
+p95 search seed:           items=1     n=30 median=0.1ms  p95=0.1ms  max=0.1ms
+p95 search lora:           items=4325  n=30 median=30.1ms p95=30.7ms max=30.7ms
+p95 search rating4:        items=7206  n=30 median=30.9ms p95=31.3ms max=31.4ms
+p95 search combined:       items=721   n=30 median=5.3ms  p95=5.5ms  max=5.6ms
+p95 sort fileName:         items=21622 n=30 median=80.1ms p95=80.7ms max=80.7ms
+p95 sort addedAtDesc:      items=21622 n=30 median=81.3ms p95=86.8ms max=88.1ms
+p95 sort addedAtAsc:       items=21622 n=30 median=76.9ms p95=79.9ms max=81.0ms
+p95 sort fileDateDesc:     items=21622 n=30 median=80.6ms p95=81.7ms max=82.0ms
+p95 sort fileDateAsc:      items=21622 n=30 median=80.3ms p95=80.9ms max=80.9ms
+p95 sort rating:           items=21622 n=30 median=93.9ms p95=94.9ms max=100.4ms
+```
+
+全項目でp95 150ms以内。
+
+### 2.7 M7-5 NASでのズームデコード
+
+`MadobeBench --zoom-decode` の反復回数を20回に増やし、p95を追加した。`ImageDecoder`を直接呼び、メモリキャッシュなしで測っている。
+
+**ローカルSSD・大画像3枚（4,000×3,000、3,000×4,000、6,000×4,000）**
+
+| 条件 | n | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 25% | 60 | 172.4ms | 351.0ms | 354.8ms |
+| 50% | 60 | 174.1ms | 343.9ms | 378.5ms |
+| 100%（フル） | 60 | 128.2ms | 255.8ms | 257.2ms |
+
+**NAS（SMB）・同じ大画像3枚を一時フォルダへコピー**
+
+| 条件 | n | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 25% | 60 | 209.5ms | 396.0ms | 456.5ms |
+| 50% | 60 | 198.7ms | 381.7ms | 410.7ms |
+| 100%（フル） | 60 | 150.9ms | 289.6ms | 298.8ms |
+
+**NAS（SMB）・実ライブラリ画像6枚（1,216×832）**
+
+| 条件 | n | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 25% | 120 | 49.8ms | 52.8ms | 54.0ms |
+| 50% | 120 | 50.5ms | 53.9ms | 56.0ms |
+| 100%（フル） | 120 | 47.9ms | 51.9ms | 57.5ms |
+
+大画像の同一条件では、NASの中央値はローカルより約20〜35%遅い（25%: 172.4→209.5ms、50%: 174.1→198.7ms、100%: 128.2→150.9ms）。実ライブラリ画像は約0.8〜1MPと小さいため、数値を単純比較しない。
+
+### 2.8 M7-5 実表示でのsignpost
+
+- `viewer.navigation`：§2.5のローカル50件・NAS50件を数値ログで集計した。
+- `viewer.zoomDecode`：実表示でNASの画像をズームし、signpostのbegin/endを15回観測した。キャッシュヒット11回はほぼ0ms、非キャッシュは38ms、44ms、47ms、90.9ms（フルデコード1回）。数値ログは出していないため、安定したp95は未算出。
+- `image.downsample`：NASのビューア送り中に130〜170ms程度のバックグラウンド先読みが記録されたが、表示待ちには現れていない（先読みが先行している）。
+
 ## 3. GUI・実環境の確認状況
 
 | 項目 | 状態 |
@@ -188,16 +278,17 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 | 動画・スライドショーの既存挙動 | ユーザー確認済み（自動テストも成功） |
 | ショートカット一覧の新しい項目 | ユーザー確認済み（カタログの自動テストも成功） |
 | 最終確認パスの表示（M7-4） | 未確認（実装・自動テストのみ） |
+| ビューア送り（ローカル／NAS） | 計測済み（§2.5） |
+| 実表示の`viewer.zoomDecode` | signpostのみ観測（§2.8） |
 | 幅フィット・原寸からズームしたときの見た目 | ユーザー確認済み |
 
 ## 4. 未計測・未確認
 
-- NAS上のズームデコード時間（挙動はユーザー確認済み。時間の数値は未計測）
-- ビューアの実表示での`viewer.zoomDecode` signpost値（ベンチは`ImageDecoder`直接呼び出し）
-- 21,622枚の実画像でのビューア送り50ms目標（M7ではビューア送り経路を変更していないが、M7-3後の再計測は未実施）
-- p95（3回の計測では中央値のみ確認）
+- `viewer.zoomDecode` の数値ログ（signpostのbegin/endのみ。安定したp95は未算出）
+- `image.downsample`の実表示でのp95（先読み中に130〜170ms程度を観測したが、サンプル集計は未実施）
 - M7-4の「最後に確認されたパス」表示と注記のGUI確認
 - M7-4より前に孤児化した既存2件のパス（DB・バックアップに情報が無く復元不可）
+- 体感の引っ掛かり、Hitch Time（M2-6から継続して未計測）
 
 ## 5. signpost
 
@@ -208,7 +299,7 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 | `image.downsample` | ダウンサンプルデコード（ズームのサイズバケットもここを通る） |
 | `image.fullDecode` | 100%以上のフルデコード |
 
-既存の`library.open`、`library.query`、`search.query`、`thumbnail.load`、`scan.auto`等は継続する。今回の計測ではsignpostの値を直接集計していない。
+既存の`library.open`、`library.query`、`search.query`、`thumbnail.load`、`scan.auto`等は継続する。M7-5では`viewer.navigation`（ローカル50件・NAS50件）と`viewer.zoomDecode`（実表示15回）を集計した。`viewer.zoomDecode`はsignpostのbegin/endのみで、数値ログは出していない。
 
 ## 6. 受け入れ項目との対応
 
@@ -221,5 +312,5 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 | 5 | 拡大中に2本指スワイプと`WASD`でパン。画像送りでリセット | 満たした（ユーザー確認済み） |
 | 6 | 拡大時に必要な解像度で再デコードされる | 満たした（ユーザー確認済み。数値は§2.2） |
 | 7 | 動画・スライドショー・フルスクリーンの既存挙動を壊さない | 満たした（ユーザー確認済み。自動テストも成功） |
-| 8 | 一覧・検索の回帰がp95 150ms以内 | 3回の中央値は全項目150ms以内。p95は未算出 |
+| 8 | 一覧・検索の回帰がp95 150ms以内 | M7-5でp95を算出し、全項目150ms以内（§2.6） |
 | 9 | 同一パスの上書きで孤児化した画像に `last_seen_path` が記録され、インスペクタで区別表示される。ファイル行が戻るとNULLに戻る。v5→v6移行で既存データが保持される | 実装・自動テスト済み。GUI確認は未実施 |
