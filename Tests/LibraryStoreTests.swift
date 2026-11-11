@@ -21,6 +21,35 @@ struct LibraryStoreTests {
         #expect(store.sortOrder == .rating)
     }
 
+    @Test("folder group collapse state persists in defaults")
+    @MainActor
+    func folderGroupCollapsePersistence() throws {
+        let suiteName = "madobe-folder-groups-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = LibraryStore(databaseURL: nil, defaults: defaults)
+        #expect(store.isFolderGroupExpanded("/data/images"))
+
+        store.toggleFolderGroup("/data/images")
+        #expect(!store.isFolderGroupExpanded("/data/images"))
+        #expect(
+            defaults.stringArray(forKey: AppSettings.folderSidebarCollapsedGroupsKey)
+                == ["/data/images"]
+        )
+
+        let reloaded = LibraryStore(databaseURL: nil, defaults: defaults)
+        #expect(reloaded.collapsedFolderGroupIDs == ["/data/images"])
+        #expect(!reloaded.isFolderGroupExpanded("/data/images"))
+
+        reloaded.toggleFolderGroup("/data/images")
+        #expect(reloaded.isFolderGroupExpanded("/data/images"))
+        #expect(
+            defaults.stringArray(forKey: AppSettings.folderSidebarCollapsedGroupsKey)
+                == []
+        )
+    }
+
     @Test("opens a database and loads registered folders")
     @MainActor
     func opensDatabaseAndLoadsFolders() async throws {

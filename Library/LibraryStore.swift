@@ -24,6 +24,7 @@ final class LibraryStore {
     /// Finder表示のメニュー構築で使う。`items` の並び替えや評価変更では更新不要。
     private var itemsByID: [Int64: LibraryItem] = [:]
     private(set) var folders: [FolderRecord] = []
+    private(set) var collapsedFolderGroupIDs: Set<String>
     private(set) var collections: [CollectionRecord] = []
     private(set) var tags: [TagRecord] = []
     private(set) var counts: [LibraryFilter: Int] = [:]
@@ -91,6 +92,11 @@ final class LibraryStore {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        collapsedFolderGroupIDs = Set(
+            defaults.stringArray(
+                forKey: AppSettings.folderSidebarCollapsedGroupsKey
+            ) ?? []
+        )
         targetCollectionID = defaults
             .string(forKey: AppSettings.targetCollectionIDKey)
             .flatMap(Int64.init)
@@ -954,6 +960,25 @@ final class LibraryStore {
 
     func count(for filter: LibraryFilter) -> Int {
         counts[filter] ?? 0
+    }
+
+    // MARK: - Folder sidebar groups
+
+    func isFolderGroupExpanded(_ groupID: String) -> Bool {
+        !collapsedFolderGroupIDs.contains(groupID)
+    }
+
+    func toggleFolderGroup(_ groupID: String) {
+        guard !groupID.isEmpty else { return }
+        if collapsedFolderGroupIDs.contains(groupID) {
+            collapsedFolderGroupIDs.remove(groupID)
+        } else {
+            collapsedFolderGroupIDs.insert(groupID)
+        }
+        defaults.set(
+            collapsedFolderGroupIDs.sorted(),
+            forKey: AppSettings.folderSidebarCollapsedGroupsKey
+        )
     }
 
     func requestTagInputFocus() {
