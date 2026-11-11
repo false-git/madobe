@@ -1,5 +1,7 @@
+import CoreGraphics
 import Foundation
 import GRDB
+import ImageIO
 
 // M2のスキャン性能確認用CLI。アプリ本体と同じ Database / Scanner 実装を使う。
 //
@@ -26,6 +28,7 @@ struct LibraryBenchmark {
         var seedVideoCount = 0
         var seedMetadataCount = 0
         var posterFolder: String?
+        var zoomDecodeFolder: String?
         var createV1Schema = false
         var createV2Schema = false
         var createV4Schema = false
@@ -88,6 +91,13 @@ struct LibraryBenchmark {
                 print("error: \(error)")
                 exit(1)
             }
+            return
+        }
+
+        if let zoomDecodeFolder = options.zoomDecodeFolder {
+            runZoomDecodeBenchmark(
+                folder: URL(fileURLWithPath: zoomDecodeFolder, isDirectory: true)
+            )
             return
         }
 
@@ -363,6 +373,13 @@ struct LibraryBenchmark {
                 }
                 options.posterFolder = CommandLine.arguments[index]
 
+            case "--zoom-decode":
+                index += 1
+                guard index < CommandLine.arguments.count else {
+                    throw BenchmarkError.missingValue("--zoom-decode")
+                }
+                options.zoomDecodeFolder = CommandLine.arguments[index]
+
             case "--create-v1":
                 options.createV1Schema = true
 
@@ -409,6 +426,7 @@ struct LibraryBenchmark {
             || options.seedMetadataCount > 0
             || options.seedVideoCount > 0
             || options.posterFolder != nil
+            || options.zoomDecodeFolder != nil
             || options.benchmarkMetadata
             || options.benchmarkSearch
             || options.benchmarkFilters
@@ -421,7 +439,7 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--posters <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--posters <folder>] [--zoom-decode <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -757,6 +775,129 @@ struct LibraryBenchmark {
                 total
             ))
         }
+    }
+
+    private static func runZoomDecodeBenchmark(folder: URL) {
+        let urls = imageFiles(in: folder)
+        print("zoom-decode: files=\(urls.count)")
+        guard !urls.isEmpty else { return }
+
+        let conditions: [(label: String, zoom: CGFloat?)] = [
+            ("25%", 0.25),
+            ("50%", 0.5),
+            ("100%", 1),
+        ]
+        var timings: [String: [Double]] = [:]
+
+        for url in urls {
+            guard let pixelSize = imagePixelSize(url: url) else {
+                print("zoom-decode file: \(url.lastPathComponent) skipped (no pixel size)")
+                continue
+            }
+            let originalMax = max(pixelSize.width, pixelSize.height)
+            print(String(
+                format: "zoom-decode file: %@ pixels=%.0fx%.0f",
+                url.lastPathComponent,
+                pixelSize.width,
+                pixelSize.height
+            ))
+
+            for condition in conditions {
+                let maxPixelSize: Int? = {
+                    guard let zoom = condition.zoom else { return nil }
+                    guard zoom < 1 else { return nil }
+                    let quantum: CGFloat = 128
+                    return max(
+                        Int(quantum),
+                        Int((originalMax * zoom / quantum).rounded(.up)) * Int(quantum)
+                    )
+                }()
+
+                var samples: [Double] = []
+                for _ in 0..<3 {
+                    let start = ContinuousClock.now
+                    let decoded: DecodedImage?
+                    if let maxPixelSize {
+                        decoded = ImageDecoder.downsample(
+                            url: url,
+                            maxPixelSize: maxPixelSize
+                        )
+                    } else {
+                        decoded = ImageDecoder.fullDecode(url: url)
+                    }
+                    let elapsed = milliseconds(start.duration(to: .now))
+                    guard decoded != nil else {
+                        print("zoom-decode: \(url.lastPathComponent) \(condition.label) failed")
+                        break
+                    }
+                    samples.append(elapsed)
+                    timings[condition.label, default: []].append(elapsed)
+                }
+
+                guard !samples.isEmpty else { continue }
+                let median = samples.sorted()[samples.count / 2]
+                print(String(
+                    format: "zoom-decode: file=%@ condition=%@ maxPixel=%@ time=%.1fms",
+                    url.lastPathComponent,
+                    condition.label,
+                    maxPixelSize.map(String.init) ?? "full",
+                    median
+                ))
+            }
+        }
+
+        for condition in conditions {
+            let values = (timings[condition.label] ?? []).sorted()
+            guard !values.isEmpty else { continue }
+            let median = values[values.count / 2]
+            print(String(
+                format: "zoom-decode summary: condition=%@ count=%d median=%.1fms min=%.1fms max=%.1fms",
+                condition.label,
+                values.count,
+                median,
+                values.first ?? 0,
+                values.last ?? 0
+            ))
+        }
+    }
+
+    private static func imageFiles(in folder: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let extensions: Set<String> = [
+            "png", "jpg", "jpeg", "webp", "heic", "gif",
+        ]
+        var urls: [URL] = []
+        while let url = enumerator.nextObject() as? URL {
+            guard extensions.contains(url.pathExtension.lowercased()) else {
+                continue
+            }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            urls.append(url)
+        }
+        urls.sort { $0.path < $1.path }
+        return urls
+    }
+
+    private static func imagePixelSize(url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                source,
+                0,
+                nil
+              ) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+        return CGSize(width: width, height: height)
     }
 
     private static func mp4Files(in folder: URL) -> [URL] {

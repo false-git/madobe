@@ -183,6 +183,9 @@ struct ViewerWindow: View {
                 ViewerZoomEventView(
                     isEnabled: currentItem?.mediaType == .image
                         && !slideshow.isActive,
+                    isPanEnabled: viewer.freeZoom != nil
+                        && currentItem?.mediaType == .image
+                        && !slideshow.isActive,
                     onMagnify: { magnification, anchor in
                         magnify(
                             by: magnification,
@@ -198,6 +201,13 @@ struct ViewerWindow: View {
                             delta: delta,
                             precise: precise,
                             at: anchor,
+                            viewport: proxy.size
+                        )
+                    },
+                    onPan: { delta, precise in
+                        pan(
+                            by: delta,
+                            precise: precise,
                             viewport: proxy.size
                         )
                     }
@@ -931,11 +941,19 @@ struct ViewerWindow: View {
             return false
         }
 
+        let isTextInput = event.window?.firstResponder is NSTextView
         if KeyboardShortcutTrigger.shouldPresentHelp(
             characters: event.characters,
-            isTextInput: event.window?.firstResponder is NSTextView
+            isTextInput: isTextInput
         ) {
             keyboardHelp.present(from: event.window?.windowNumber ?? windowNumber)
+            return true
+        }
+
+        if !isTextInput,
+           viewer.freeZoom != nil,
+           ["w", "a", "s", "d"].contains(characters) {
+            panByKey(characters, viewport: size)
             return true
         }
 
@@ -1066,6 +1084,66 @@ struct ViewerWindow: View {
             ? ViewerZoomGeometry.preciseScrollFactor(for: delta)
             : ViewerZoomGeometry.wheelScrollFactor(for: delta)
         applyZoom(factor: factor, anchor: anchor, viewport: viewport)
+    }
+
+    private func pan(
+        by delta: CGSize,
+        precise: Bool,
+        viewport: CGSize
+    ) {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              !slideshow.isActive,
+              let zoom = viewer.freeZoom else {
+            return
+        }
+
+        // マウスホイールの行デルタはポイントへ換算する。
+        let multiplier: CGFloat = precise ? 1 : 32
+        let step = CGSize(
+            width: delta.width * multiplier,
+            height: delta.height * multiplier
+        )
+        viewer.freeZoom = ViewerZoomGeometry.pan(
+            zoom,
+            by: step,
+            viewport: viewport,
+            imagePixelSize: imagePixelSize(for: item),
+            displayScale: displayScale
+        )
+    }
+
+    private func panByKey(_ characters: String, viewport: CGSize) {
+        guard let item = currentItem,
+              item.mediaType == .image,
+              !slideshow.isActive,
+              let zoom = viewer.freeZoom else {
+            return
+        }
+
+        let stepX = viewport.width * 0.25
+        let stepY = viewport.height * 0.25
+        let delta: CGSize
+        switch characters {
+        case "w":
+            delta = CGSize(width: 0, height: stepY)
+        case "s":
+            delta = CGSize(width: 0, height: -stepY)
+        case "a":
+            delta = CGSize(width: stepX, height: 0)
+        case "d":
+            delta = CGSize(width: -stepX, height: 0)
+        default:
+            return
+        }
+
+        viewer.freeZoom = ViewerZoomGeometry.pan(
+            zoom,
+            by: delta,
+            viewport: viewport,
+            imagePixelSize: imagePixelSize(for: item),
+            displayScale: displayScale
+        )
     }
 
     private func applyZoom(

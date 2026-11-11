@@ -5,9 +5,11 @@ import SwiftUI
 /// ローカルモニタを使い、ビュー領域の外や無効時はイベントを消費しない。
 struct ViewerZoomEventView: NSViewRepresentable {
     let isEnabled: Bool
+    let isPanEnabled: Bool
     let onMagnify: (_ magnification: CGFloat, _ anchor: CGPoint) -> Void
     let onMagnifyEnded: () -> Void
     let onCommandScroll: (_ delta: CGFloat, _ precise: Bool, _ anchor: CGPoint) -> Void
+    let onPan: (_ delta: CGSize, _ precise: Bool) -> Void
 
     func makeNSView(context: Context) -> ViewerZoomCatcherView {
         let view = ViewerZoomCatcherView()
@@ -32,17 +34,21 @@ struct ViewerZoomEventView: NSViewRepresentable {
 
     private func update(_ view: ViewerZoomCatcherView) {
         view.isEnabled = isEnabled
+        view.isPanEnabled = isPanEnabled
         view.onMagnify = onMagnify
         view.onMagnifyEnded = onMagnifyEnded
         view.onCommandScroll = onCommandScroll
+        view.onPan = onPan
     }
 }
 
 final class ViewerZoomCatcherView: NSView {
     var isEnabled = false
+    var isPanEnabled = false
     var onMagnify: ((_ magnification: CGFloat, _ anchor: CGPoint) -> Void)?
     var onMagnifyEnded: (() -> Void)?
     var onCommandScroll: ((_ delta: CGFloat, _ precise: Bool, _ anchor: CGPoint) -> Void)?
+    var onPan: ((_ delta: CGSize, _ precise: Bool) -> Void)?
 
     private var magnifyMonitor: Any?
     private var scrollMonitor: Any?
@@ -92,19 +98,35 @@ final class ViewerZoomCatcherView: NSView {
 
             let modifiers = event.modifierFlags
                 .intersection(.deviceIndependentFlagsMask)
-            guard modifiers.contains(.command),
-                  !modifiers.contains(.option),
-                  !modifiers.contains(.control) else {
-                return event
+            let precise = event.hasPreciseScrollingDeltas
+            let command = modifiers.contains(.command)
+                && !modifiers.contains(.option)
+                && !modifiers.contains(.control)
+
+            if command {
+                let delta = precise
+                    ? event.scrollingDeltaY
+                    : (event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY)
+                guard delta != 0 else { return event }
+                self.onCommandScroll?(delta, precise, anchor)
+                return nil
             }
 
-            let precise = event.hasPreciseScrollingDeltas
-            let delta = precise
-                ? event.scrollingDeltaY
-                : (event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY)
-            guard delta != 0 else { return event }
+            guard self.isPanEnabled else { return event }
 
-            self.onCommandScroll?(delta, precise, anchor)
+            var delta = CGSize(
+                width: event.scrollingDeltaX,
+                height: event.scrollingDeltaY
+            )
+            if modifiers.contains(.shift) {
+                if delta.width == 0 {
+                    delta.width = delta.height
+                }
+                delta.height = 0
+            }
+            guard delta.width != 0 || delta.height != 0 else { return event }
+
+            self.onPan?(delta, precise)
             return nil
         }
     }
