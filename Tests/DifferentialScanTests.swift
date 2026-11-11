@@ -69,7 +69,9 @@ struct DifferentialScanTests {
 
         let folderURL = try makeFolder(temporary, name: "library")
         let fileURL = folderURL.appending(path: "a.png")
+        let backupURL = temporary.directory.appending(path: "original.png")
         try TestImageFactory.writePNG(at: fileURL, red: 0.1)
+        try FileManager.default.copyItem(at: fileURL, to: backupURL)
 
         let folder = try await temporary.database.addFolder(path: folderURL.path)
         _ = try await scanFolder(folder, database: temporary.database)
@@ -105,8 +107,46 @@ struct DifferentialScanTests {
 
         let new = try #require(items.first(where: { $0.imageID != oldItem.imageID }))
         #expect(new.sourcePath == PathNormalizer.filePath(fileURL))
+        #expect(new.lastSeenPath == nil)
         let newRating = try await fetchRating(temporary.database, imageID: new.imageID)
         #expect(newRating == 0)
+
+        #expect(old.lastSeenPath == PathNormalizer.filePath(fileURL))
+
+        let restoredURL = folderURL.appending(path: "restored.png")
+        try FileManager.default.copyItem(at: backupURL, to: restoredURL)
+        _ = try await scanFolder(folder, database: temporary.database)
+
+        let restoredItems = try await temporary.database.fetchItems(filter: .all)
+        let restoredOld = try #require(
+            restoredItems.first(where: { $0.imageID == oldItem.imageID })
+        )
+        #expect(restoredOld.sourcePath == PathNormalizer.filePath(restoredURL))
+        #expect(restoredOld.lastSeenPath == nil)
+    }
+
+    @Test("an image with another live row does not record a last seen path")
+    func contentChangeWithAnotherLiveRow() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "library")
+        let fileURL = folderURL.appending(path: "a.png")
+        let copyURL = folderURL.appending(path: "b.png")
+        try TestImageFactory.writePNG(at: fileURL, red: 0.1)
+        try FileManager.default.copyItem(at: fileURL, to: copyURL)
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        _ = try await scanFolder(folder, database: temporary.database)
+
+        let oldItem = try #require(try await firstItem(temporary.database))
+        try TestImageFactory.writePNG(at: fileURL, red: 0.9)
+        _ = try await scanFolder(folder, database: temporary.database)
+
+        let items = try await temporary.database.fetchItems(filter: .all)
+        let old = try #require(items.first(where: { $0.imageID == oldItem.imageID }))
+        #expect(old.sourcePath == PathNormalizer.filePath(copyURL))
+        #expect(old.lastSeenPath == nil)
     }
 
     @Test("renaming a file preserves the image and its metadata")

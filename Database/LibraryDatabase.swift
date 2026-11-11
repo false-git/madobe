@@ -482,13 +482,15 @@ final class LibraryDatabase: Sendable {
         addedAt: String,
         summary: inout ScanApplySummary
     ) throws {
-        guard let currentImageID = try Int64.fetchOne(
+        guard let currentRow = try Row.fetchOne(
             db,
-            sql: "SELECT image_id FROM image_files WHERE id = ?",
+            sql: "SELECT image_id, path FROM image_files WHERE id = ?",
             arguments: [fileID]
         ) else {
             return
         }
+        let currentImageID: Int64 = currentRow["image_id"]
+        let previousPath: String = currentRow["path"]
 
         let knownImageID = try Int64.fetchOne(
             db,
@@ -509,6 +511,25 @@ final class LibraryDatabase: Sendable {
             summary.relinkedFiles += 1
         }
 
+        if imageID != currentImageID {
+            let remaining = try Int.fetchOne(
+                db,
+                sql: """
+                    SELECT COUNT(*)
+                    FROM image_files
+                    WHERE image_id = ? AND id <> ?
+                    """,
+                arguments: [currentImageID, fileID]
+            ) ?? 0
+            if remaining == 0 {
+                // 付け替えで旧画像が孤児になるときだけ、外れた行のパスを残す。
+                try db.execute(
+                    sql: "UPDATE images SET last_seen_path = ? WHERE id = ?",
+                    arguments: [previousPath, currentImageID]
+                )
+            }
+        }
+
         let arguments: StatementArguments = [
             imageID, file.path, file.folderID, file.fileName,
             file.size, file.mtime, file.sortKey, file.nameSortKey, fileID,
@@ -522,6 +543,12 @@ final class LibraryDatabase: Sendable {
                 WHERE id = ?
                 """,
             arguments: arguments
+        )
+
+        // ファイル行を受け取った画像は孤児ではない。
+        try db.execute(
+            sql: "UPDATE images SET last_seen_path = NULL WHERE id = ?",
+            arguments: [imageID]
         )
         summary.updatedFiles += 1
     }
@@ -560,6 +587,12 @@ final class LibraryDatabase: Sendable {
                 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
             arguments: arguments
+        )
+
+        // 孤児だった画像にファイル行が戻ったら、最終確認パスは不要になる。
+        try db.execute(
+            sql: "UPDATE images SET last_seen_path = NULL WHERE id = ?",
+            arguments: [imageID]
         )
         summary.insertedFiles += 1
         summary.insertedFileIDs.append(db.lastInsertedRowID)
@@ -681,6 +714,7 @@ final class LibraryDatabase: Sendable {
               i.added_at,
               i.last_viewed_at,
               i.view_count,
+              i.last_seen_path,
               f.id AS file_id,
               f.path AS file_path,
               f.file_name AS file_name,
@@ -974,6 +1008,7 @@ final class LibraryDatabase: Sendable {
         let addedAt: String = row["added_at"]
         let lastViewedAt: String? = row["last_viewed_at"]
         let viewCount: Int = row["view_count"]
+        let lastSeenPath: String? = row["last_seen_path"]
         let fileID: Int64? = row["file_id"]
         let filePath: String? = row["file_path"]
         let fileName: String? = row["file_name"]
@@ -1003,7 +1038,8 @@ final class LibraryDatabase: Sendable {
             sourceSize: fileSize,
             sourceMTime: fileMTime,
             isMissing: missingValue.map { $0 != 0 } ?? true,
-            liveFileCount: liveFileCount
+            liveFileCount: liveFileCount,
+            lastSeenPath: lastSeenPath
         )
     }
 }

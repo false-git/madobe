@@ -81,7 +81,8 @@ struct FilePathsTests {
             sourceSize: 100,
             sourceMTime: 100,
             isMissing: true,
-            liveFileCount: 0
+            liveFileCount: 0,
+            lastSeenPath: nil
         )
 
         let resolved = InspectorView.resolvedPaths([], item: item)

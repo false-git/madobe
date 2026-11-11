@@ -241,6 +241,7 @@ private func makeItem(
         sourceSize: 100,
         sourceMTime: 100,
         isMissing: isMissing,
-        liveFileCount: liveFileCount
+        liveFileCount: liveFileCount,
+        lastSeenPath: nil
     )
 }

@@ -1,7 +1,7 @@
 # M7 実測メモ：サイドバーの整理とビューアの連続ズーム
 
 - 計測日：2026-11-11
-- 対象：`M7` ブランチ（M7-1〜M7-3完了時点）
+- 対象：`M7` ブランチ（M7-1〜M7-4完了時点）
 - 環境：MacBook Air（Apple Silicon、32GB RAM）、ローカルSSD。macOS 27.2。NASは未接続のため未計測
 - ビルド：`xcodegen generate` → `xcodebuild build` → `xcodebuild test`。ベンチはRelease
 - 数値：特に断らない限り3回の中央値。3回未満の項目はその旨を記す
@@ -26,12 +26,18 @@
 | ズームデコード 25%（3ファイル×3回） | 中央値174.4ms、最小163.3ms、最大345.1ms | 実測を記録 | 記録のみ |
 | ズームデコード 50%（3ファイル×3回） | 中央値186.2ms、最小168.9ms、最大376.8ms | 実測を記録 | 記録のみ |
 | ズームデコード 100%（フルデコード、3ファイル×3回） | 中央値125.5ms、最小125.1ms、最大252.4ms | 実測を記録 | 記録のみ |
-| テスト | 237件成功 | 既存回帰なし | 成功 |
+| v5→v6移行（21,622画像、バックアップ込みの初回db open） | 46.6ms | バックアップを除いて1秒以内 | 目標内 |
+| v6適用後の再オープン（21,622画像） | 3.8 / 3.7 / 3.8ms（中央値3.8ms） | 起動を悪化させない | 目標内 |
+| M7-4 一覧「すべて」（21,622画像） | 88.1ms（98.3 / 86.5 / 88.1） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
+| M7-4 一覧「フォルダ」 | 87.2ms（87.2 / 86.3 / 90.0） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
+| M7-4 プロンプト検索 | 87.1ms（98.1 / 87.1 / 86.8） | p95 150ms以内（3回の中央値で確認） | 中央値は目標内（p95は未算出） |
+| テスト | 243件成功 | 既存回帰なし | 成功 |
 
 補足：
 
 - 21,622枚のDBは`MadobeBench --create-v4 --seed-images 21622`で作り、v5へ移行後、`--seed-metadata 21622`でメタデータを入れた。実画像ではなくシード行で測っている
 - v4→v5の移行を含む初回`db open`は50.3ms。移行後の再オープンは1.8〜7.4ms
+- v5→v6の移行を含む初回`db open`は46.6ms。移行後の再オープンは3.7〜3.8ms。M7-4の回帰はM7-3とは別のDBで測った
 - ズームデコードは生成したPNG 3枚（4,000×3,000、3,000×4,000、6,000×4,000）をローカルSSDから読んだ。画像の内容はグラデーションで、実写真ではない
 - ズームデコードは`ImageDecoder`を直接呼び、メモリキャッシュなしで測った。ビューアの実表示ではキャッシュヒットで短くなる場合がある
 - 100%は実装上フルデコードと同じ経路になるため、「100%」と「フル」を分けずに1条件で測った
@@ -93,7 +99,56 @@ summary 100%: median=125.5ms min=125.1ms max=252.4ms
 
 各ファイル3回の中央値を出し、その9サンプルの中央値・最小・最大を要約に使った。
 
-### 2.3 テスト
+### 2.3 M7-4 v5→v6移行と回帰
+
+```sh
+ROOT=/tmp/madobe-m7-v6-db
+CACHE=/tmp/madobe-m7-v6-cache
+
+MADOBE_DATA_ROOT=$ROOT MADOBE_CACHE_ROOT=$CACHE \
+  MadobeBench --create-v5 --seed-images 21622
+
+MADOBE_DATA_ROOT=$ROOT MADOBE_CACHE_ROOT=$CACHE \
+  MadobeBench --seed-metadata 21622
+
+for i in 1 2 3; do
+  MADOBE_DATA_ROOT=$ROOT MADOBE_CACHE_ROOT=$CACHE MadobeBench --filters
+  MADOBE_DATA_ROOT=$ROOT MADOBE_CACHE_ROOT=$CACHE MadobeBench --search
+  MADOBE_DATA_ROOT=$ROOT MADOBE_CACHE_ROOT=$CACHE MadobeBench --sorts
+done
+```
+
+結果：
+
+```text
+v5→v6 migration db open: 46.6ms (includes backup and migration)
+reopen: 3.8ms
+reopen: 3.7ms
+reopen: 3.8ms
+
+filter all:            98.3 / 86.5 / 88.1ms (median 88.1ms)
+filter folder:         87.2 / 86.3 / 90.0ms (median 87.2ms)
+filter rating4:        32.2 / 32.1 / 33.3ms (median 32.2ms)
+filter recentlyAdded:   1.8 /  1.8 /  1.9ms (median 1.8ms)
+filter recentlyViewed:  0.2 /  0.2 /  0.2ms
+filter missing:         2.8 /  3.0 /  3.5ms (median 3.0ms)
+search prompt:         98.1 / 87.1 / 86.8ms (median 87.1ms)
+search prompt2:        83.4 / 85.4 / 83.2ms (median 83.4ms)
+search model:          10.5 / 10.5 / 10.0ms (median 10.5ms)
+search lora:           32.8 / 32.8 / 31.2ms (median 32.8ms)
+search rating4:        31.9 / 32.3 / 32.1ms (median 32.1ms)
+search combined:        6.7 /  6.8 /  6.2ms (median 6.7ms)
+sort fileName:         97.9 / 88.4 / 82.2ms (median 88.4ms)
+sort addedAtDesc:      81.6 / 82.5 / 78.2ms (median 81.6ms)
+sort addedAtAsc:       79.8 / 75.8 / 74.6ms (median 75.8ms)
+sort fileDateDesc:     86.6 / 83.5 / 80.1ms (median 83.5ms)
+sort fileDateAsc:      82.9 / 79.6 / 78.9ms (median 79.6ms)
+sort rating:           97.9 / 93.8 / 92.4ms (median 93.8ms)
+```
+
+バックアップは1世代作成された。移行後の`images.last_seen_path`は既存行すべてNULLだった。M7-4以前に孤児化した既存2件もNULLのままで、パスは復元していない。
+
+### 2.4 テスト
 
 ```sh
 xcodegen generate
@@ -103,12 +158,13 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
   -destination 'platform=macOS' test
 ```
 
-結果：237件成功（41スイート）。M7で追加したテストは次のとおり。
+結果：243件成功（41スイート）。M7で追加したテストは次のとおり。
 
 - サイドバーのフォルダツリー：9件
 - フォルダグループの開閉状態の保存・復元：1件
 - ズームの倍率・アンカー・クランプ・パン・スクロール倍率・デコードバケット・解除：10件
 - キーボードショートカット一覧の期待値更新：既存テスト内
+- M7-4：v5→v6移行1件、上書き孤児化1件、複数行がある場合の非記録1件、ファイル行が戻ったときのNULL化（既存の上書きテスト内）
 
 ## 3. GUI・実環境の確認状況
 
@@ -131,6 +187,7 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 | 拡大後の細部の読み取り（再デコード） | ユーザー確認済み（数値は§2.2） |
 | 動画・スライドショーの既存挙動 | ユーザー確認済み（自動テストも成功） |
 | ショートカット一覧の新しい項目 | ユーザー確認済み（カタログの自動テストも成功） |
+| 最終確認パスの表示（M7-4） | 未確認（実装・自動テストのみ） |
 | 幅フィット・原寸からズームしたときの見た目 | ユーザー確認済み |
 
 ## 4. 未計測・未確認
@@ -139,6 +196,8 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 - ビューアの実表示での`viewer.zoomDecode` signpost値（ベンチは`ImageDecoder`直接呼び出し）
 - 21,622枚の実画像でのビューア送り50ms目標（M7ではビューア送り経路を変更していないが、M7-3後の再計測は未実施）
 - p95（3回の計測では中央値のみ確認）
+- M7-4の「最後に確認されたパス」表示と注記のGUI確認
+- M7-4より前に孤児化した既存2件のパス（DB・バックアップに情報が無く復元不可）
 
 ## 5. signpost
 
@@ -162,4 +221,5 @@ xcodebuild -project Madobe.xcodeproj -scheme Madobe \
 | 5 | 拡大中に2本指スワイプと`WASD`でパン。画像送りでリセット | 満たした（ユーザー確認済み） |
 | 6 | 拡大時に必要な解像度で再デコードされる | 満たした（ユーザー確認済み。数値は§2.2） |
 | 7 | 動画・スライドショー・フルスクリーンの既存挙動を壊さない | 満たした（ユーザー確認済み。自動テストも成功） |
-| 8 | DB変更なし。一覧・検索の回帰がp95 150ms以内 | DB変更なし。3回の中央値は全項目150ms以内。p95は未算出 |
+| 8 | 一覧・検索の回帰がp95 150ms以内 | 3回の中央値は全項目150ms以内。p95は未算出 |
+| 9 | 同一パスの上書きで孤児化した画像に `last_seen_path` が記録され、インスペクタで区別表示される。ファイル行が戻るとNULLに戻る。v5→v6移行で既存データが保持される | 実装・自動テスト済み。GUI確認は未実施 |

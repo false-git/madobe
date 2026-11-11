@@ -32,6 +32,7 @@ struct LibraryBenchmark {
         var createV1Schema = false
         var createV2Schema = false
         var createV4Schema = false
+        var createV5Schema = false
         var migrateOnly = false
         var benchmarkMetadata = false
         var benchmarkSearch = false
@@ -107,12 +108,15 @@ struct LibraryBenchmark {
             exit(1)
         }
 
-        if options.createV1Schema || options.createV2Schema || options.createV4Schema {
+        if options.createV1Schema || options.createV2Schema
+            || options.createV4Schema || options.createV5Schema {
             do {
                 try createDatabase(
-                    schema: options.createV4Schema
-                        ? .v4
-                        : (options.createV2Schema ? .v2 : .v1),
+                    schema: options.createV5Schema
+                        ? .v5
+                        : (options.createV4Schema
+                            ? .v4
+                            : (options.createV2Schema ? .v2 : .v1)),
                     seedImageCount: options.seedImageCount
                 )
             } catch {
@@ -389,6 +393,9 @@ struct LibraryBenchmark {
             case "--create-v4":
                 options.createV4Schema = true
 
+            case "--create-v5":
+                options.createV5Schema = true
+
             case "--seed-metadata":
                 index += 1
                 guard index < CommandLine.arguments.count,
@@ -422,6 +429,7 @@ struct LibraryBenchmark {
             || options.createV1Schema
             || options.createV2Schema
             || options.createV4Schema
+            || options.createV5Schema
             || options.migrateOnly
             || options.seedMetadataCount > 0
             || options.seedVideoCount > 0
@@ -439,7 +447,7 @@ struct LibraryBenchmark {
     }
 
     private static func printUsage() {
-        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4] [--posters <folder>] [--zoom-decode <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
+        print("usage: MadobeBench [--walker bulk|enumerator|auto] [--concurrency N] [--force-missing] [--filters] [--sorts] [--enumerate-only] [--collections N] [--collection-size M] [--seed-images N] [--seed-videos N] [--seed-metadata N] [--create-v1|--create-v2|--create-v4|--create-v5] [--posters <folder>] [--zoom-decode <folder>] [--metadata] [--search] [--migrate-only] [--repair N] [--purge N] <folder> [folder ...]")
         print("env: MADOBE_DATA_ROOT=/path/to/db-root")
     }
 
@@ -493,12 +501,14 @@ struct LibraryBenchmark {
         case v1
         case v2
         case v4
+        case v5
 
         var name: String {
             switch self {
             case .v1: return "v1"
             case .v2: return "v2"
             case .v4: return "v4"
+            case .v5: return "v5"
             }
         }
 
@@ -507,6 +517,7 @@ struct LibraryBenchmark {
             case .v1: return Migrations.v1OnlyMigrator
             case .v2: return Migrations.v2OnlyMigrator
             case .v4: return Migrations.v4OnlyMigrator
+            case .v5: return Migrations.v5OnlyMigrator
             }
         }
     }

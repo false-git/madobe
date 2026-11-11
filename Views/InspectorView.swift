@@ -27,6 +27,7 @@ struct InspectorView: View {
     private func inspector(for item: LibraryItem) -> some View {
         let sourceAvailable = library.isSourceAvailable(item)
         let paths = Self.resolvedPaths(filePaths, item: item)
+        let lastSeenPath = paths.isEmpty ? item.lastSeenPath : nil
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -89,11 +90,7 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    if paths.isEmpty {
-                        Text("パス情報なし")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
+                    if !paths.isEmpty {
                         ForEach(paths, id: \.path) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.path)
@@ -110,6 +107,26 @@ struct InspectorView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                    } else if let lastSeenPath {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("最後に確認されたパス")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text(lastSeenPath)
+                                .font(.caption)
+                                .textSelection(.enabled)
+                                .lineLimit(3)
+                                .truncationMode(.middle)
+                                .foregroundStyle(.secondary)
+                            Text("現在このパスには別の内容があります")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text("登録されていたファイル行がありません")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
