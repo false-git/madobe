@@ -96,10 +96,10 @@ struct ViewerZoomTests {
     @Test("precise scroll and wheel deltas produce zoom factors")
     func scrollFactors() {
         #expect(abs(ViewerZoomGeometry.preciseScrollFactor(for: 0) - 1) < 0.0001)
-        #expect(ViewerZoomGeometry.preciseScrollFactor(for: 10) > 1)
-        #expect(ViewerZoomGeometry.preciseScrollFactor(for: -10) < 1)
-        #expect(abs(ViewerZoomGeometry.wheelScrollFactor(for: 1) - 1.125) < 0.0001)
-        #expect(abs(ViewerZoomGeometry.wheelScrollFactor(for: -1) - 1 / 1.125) < 0.0001)
+        #expect(ViewerZoomGeometry.preciseScrollFactor(for: 10) < 1)
+        #expect(ViewerZoomGeometry.preciseScrollFactor(for: -10) > 1)
+        #expect(abs(ViewerZoomGeometry.wheelScrollFactor(for: 1) - 1 / 1.125) < 0.0001)
+        #expect(abs(ViewerZoomGeometry.wheelScrollFactor(for: -1) - 1.125) < 0.0001)
     }
 
     @Test("zoom decoding uses size buckets below 100 percent")

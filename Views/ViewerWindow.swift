@@ -143,6 +143,8 @@ struct ViewerWindow: View {
             ZStack {
                 Color.black
                 content(size: proxy.size)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contextMenu {
@@ -479,7 +481,7 @@ struct ViewerWindow: View {
                     .interpolation(.high)
                     .frame(width: displayed.width, height: displayed.height)
                     .offset(x: zoom.offset.width, y: zoom.offset.height)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: size.width, height: size.height)
                     .clipped()
             } else {
                 switch viewer.mode {

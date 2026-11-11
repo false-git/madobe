@@ -156,12 +156,14 @@ enum ViewerZoomGeometry {
         )
     }
 
+    /// スクロール方向とズーム方向を反転させる（2026-11-11の実機確認による）。
     static func preciseScrollFactor(for delta: CGFloat) -> CGFloat {
-        CGFloat(exp(Double(delta * preciseScrollSensitivity)))
+        CGFloat(exp(Double(-delta * preciseScrollSensitivity)))
     }
 
+    /// スクロール方向とズーム方向を反転させる（2026-11-11の実機確認による）。
     static func wheelScrollFactor(for delta: CGFloat) -> CGFloat {
-        CGFloat(pow(Double(wheelZoomStep), Double(delta)))
+        CGFloat(pow(Double(wheelZoomStep), Double(-delta)))
     }
 
     private static func clampedAxis(
