@@ -1,7 +1,16 @@
 import Foundation
 
-/// PNGの tEXt / iTXt / zTXt チャンクから `parameters` を読む。
+/// PNGの tEXt / iTXt / zTXt チャンクから生成メタデータのテキストを読む。
 /// ImageIOは任意キーのテキストチャンクを汎用には公開しないため、チャンクを直接走査する。
+struct PNGTextChunks: Equatable, Sendable {
+    var parameters: String?
+    var prompt: String?
+
+    var isEmpty: Bool {
+        parameters == nil && prompt == nil
+    }
+}
+
 enum PNGTextChunkReader {
     enum ReadError: Error, Equatable, Sendable {
         case truncated
@@ -17,15 +26,20 @@ enum PNGTextChunkReader {
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     ])
 
-    /// `parameters` チャンクがなければnil。PNGでなければnil。
-    static func parametersText(at url: URL) throws -> String? {
+    private static let textChunkTypes: Set<String> = ["tEXt", "iTXt", "zTXt"]
+
+    /// `parameters` と `prompt` を両方集める。PNGでなければ空。
+    /// 同じキーが複数ある場合は最初の値を使う。
+    static func read(at url: URL) throws -> PNGTextChunks {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
         guard let fileSignature = try readExactly(handle, count: signature.count),
               fileSignature == signature else {
-            return nil
+            return PNGTextChunks()
         }
+
+        var chunks = PNGTextChunks()
 
         while true {
             guard let lengthData = try readExactly(handle, count: 4) else {
@@ -39,10 +53,10 @@ enum PNGTextChunkReader {
             let type = String(data: typeData, encoding: .ascii) ?? ""
 
             if type == "IEND" {
-                return nil
+                return chunks
             }
 
-            if type == "tEXt" || type == "iTXt" || type == "zTXt" {
+            if textChunkTypes.contains(type) {
                 guard Int(length) <= maxTextChunkLength else {
                     throw ReadError.chunkTooLarge
                 }
@@ -55,8 +69,17 @@ enum PNGTextChunkReader {
                 }
 
                 let parts = keywordAndBody(payload)
-                if parts.keyword?.lowercased() == "parameters" {
-                    return try textFromChunk(type: type, payload: payload)
+                switch parts.keyword?.lowercased() {
+                case "parameters" where chunks.parameters == nil:
+                    chunks.parameters = try textFromChunk(type: type, payload: payload)
+                case "prompt" where chunks.prompt == nil:
+                    chunks.prompt = try textFromChunk(type: type, payload: payload)
+                default:
+                    break
+                }
+
+                if chunks.parameters != nil && chunks.prompt != nil {
+                    return chunks
                 }
             } else {
                 let offset = try handle.offset()

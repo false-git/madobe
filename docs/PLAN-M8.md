@@ -5,7 +5,7 @@
 - 前提：M7完了・mainへマージ済み（`a811c25`）。DBはv6。テスト243件。`M8` ブランチで作業する
 - 参考：`docs/PLAN-M4.md`（パーサとFTS）、`docs/PLAN-M7.md`（`last_seen_path`、インスペクタのパス表示）、`docs/MEASURE-M7.md`（回帰の基準値）
 - 作成日：2026-11-17
-- 状態：プラン作成。ユーザー承認後にM8-1から段階実装する
+- 状態：M8-1完了（2026-11-17）。M8-2以降は未着手。ユーザー確認後に次の段階へ進む
 
 ## 1. ゴールと受け入れ
 
@@ -44,6 +44,7 @@ M8の受け入れ（SPEC §12 M8）：
 | 抽出の入口 | 走査とバックフィルで共通の `MetadataExtractor` を通す | 現在は `ScanCoordinator` と `MetadataBackfillEngine` に同じ分岐が重複しており、片方だけ直す事故を防ぐ |
 | パーサ版数 | `MetadataParserVersion.current` を1から2へ上げる | spec-m8 §2.3。SPEC §6.2の運用どおり |
 | 再解析の対象 | `metadata_state = 0` の行に加え、`metadata_parser_version < 2` の行を候補にする。状態を一括で0へ戻すことはしない | 到達できないNAS画像の表示中メタデータを、再解析完了まで「解析中」に落とさないため。SPEC §6.2に合わせる |
+| 再解析の失敗 | 旧版行の再解析で読み取りに失敗したら、その画像はDB更新をスキップする。既存の解析済み値を消さず、`metadata_parser_version` も上げないため、次回以降も候補に残る | 一時的な読み取り失敗で値と再試行機会を失わないため。新規の未処理行の失敗は従来どおり `.failed` |
 | 再解析の順序 | 既存どおり画像IDの昇順、到達可能な登録フォルダの実在行だけ。スキャン中は既存のコーディネータが一時停止する | 既存のバックフィルの流れを変えない |
 | サンプラの特定 | 出力ノード（`SaveImage`／`PreviewImage`）から入力リンクを遡り、最も近い実行系サンプラを優先する。到達できなければ、`positive` と seed 系入力を持つノードをノードID昇順で選ぶ | 高解像度化などでサンプラが複数あるとき、最終出力に使われたものを選ぶ |
 | サンプラの種類 | `KSampler`、`KSamplerAdvanced`、`SamplerCustom`、`SamplerCustomAdvanced` を扱う。`SamplerCustomAdvanced` は `guider` から positive／negative／model／cfg を取る | spec-m8 §2.2の「SamplerCustom系」 |
@@ -251,6 +252,8 @@ enum MetadataExtractor {
   - 非PNGだけの画像は `.none`
   - 実在するPNGを1つ読む。`read(at:)` で両チャンクを取得し、`MetadataExtractor` で解釈する
   - 読み取り例外は従来どおり `.failed`（ファイルが存在する場合）。存在しない場合はpendingのまま
+  - ただし旧版行（`metadata_parser_version < 2`）の再解析で読めなかった場合は、更新自体を作らない。既存値・状態・版数を保持し、次回のバックフィルで再試行する
+  - `MetadataCandidate` に `parserVersion` を持たせ、旧版行かどうかを判定できるようにする
 - 走査時の新規画像は `ScanCoordinator.readMetadata` が同じ入口を通るため、最初からComfyの値が入る
 - スキャン中の一時停止・再開、バッチ25件、カーソル進行は既存のまま
 
@@ -293,6 +296,8 @@ enum MetadataExtractor {
 `Tests/MetadataStorageTests.swift` に追加：
 
 - 旧版（version 1）の行がバックフィル候補に入り、実ファイルからComfyの値が埋まり、version 2になる
+- 旧版（version 1）の解析済み行で読み取りに失敗しても、既存のprompt・model等が消えず、version 1のまま候補に残る
+- 読み取り失敗が解消された次の実行で、同じ行が再解析されてversion 2になる
 - 到達できないフォルダの旧版行は候補に入らず、状態・メタデータが変わらない
 - version 2の行は候補に入らない
 - 動画・非PNGの旧版行が `.none` とversion 2で確定する

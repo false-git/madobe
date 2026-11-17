@@ -97,17 +97,18 @@ final class MetadataBackfillCoordinator {
             guard !candidates.isEmpty else { break }
 
             cursor = candidates.map(\.imageID).max() ?? cursor
-            let updates = await Task.detached(priority: .utility) {
-                MetadataBackfillEngine.makeUpdates(from: candidates)
+            let batch = await Task.detached(priority: .utility) {
+                MetadataBackfillEngine.makeBatch(from: candidates)
             }.value
 
-            guard !updates.isEmpty else {
-                skipped += Set(candidates.map(\.imageID)).count
+            skipped += batch.skippedImageIDs.count
+
+            guard !batch.updates.isEmpty else {
                 continue
             }
 
-            _ = try? await database.updateMetadata(updates)
-            processed += updates.count
+            _ = try? await database.updateMetadata(batch.updates)
+            processed += batch.updates.count
             onBatchCompleted?()
 
             // メインアクターへ制御を返し、閲覧操作を止めない。

@@ -442,11 +442,8 @@ struct ScanCoordinator: Sendable {
         }
 
         do {
-            guard let text = try PNGTextChunkReader.parametersText(at: url),
-                  !text.isEmpty else {
-                return (nil, .none)
-            }
-            return (A1111ParametersParser.parse(text), .parsed)
+            let chunks = try PNGTextChunkReader.read(at: url)
+            return MetadataExtractor.extract(from: chunks)
         } catch {
             return (nil, .failed)
         }
