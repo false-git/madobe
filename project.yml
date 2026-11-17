@@ -92,6 +92,8 @@ targets:
       - path: Library/MissingRepairEngine.swift
       - path: Library/MissingPurgePlanner.swift
       - path: App/PerformanceLog.swift
+      - path: ImageCache/DecodedImage.swift
+      - path: ImageCache/ImageDecoder.swift
       - path: Thumbnail/ThumbnailSize.swift
       - path: Thumbnail/ThumbnailJPEGEncoder.swift
       - path: Thumbnail/VideoPosterGenerator.swift

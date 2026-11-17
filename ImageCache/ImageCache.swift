@@ -6,6 +6,8 @@ struct ImageRequest: Sendable, Equatable {
     let identity: String
     let sourceURL: URL?
     let pixelSize: CGSize
+    /// 自由ズーム中の倍率。nil のときは表示モードで解像度を決める。
+    var zoomScale: CGFloat? = nil
 }
 
 /// 表示用デコード画像のメモリキャッシュと先読みの窓口（SPEC §8.2）。
@@ -29,18 +31,30 @@ actor ImageCache {
         mode: ImageDisplayMode,
         priority: TaskPriority = .userInitiated
     ) async -> DecodedImage? {
-        guard displaySize.width > 0, displaySize.height > 0,
-              request.pixelSize.width > 0, request.pixelSize.height > 0 else {
+        guard request.pixelSize.width > 0, request.pixelSize.height > 0 else {
             return nil
+        }
+        if request.zoomScale == nil {
+            guard displaySize.width > 0, displaySize.height > 0 else {
+                return nil
+            }
         }
 
         let maxPixelSize = Self.maxPixelSize(
             imagePixelSize: request.pixelSize,
             displaySize: displaySize,
             scale: scale,
-            mode: mode
+            mode: mode,
+            zoomScale: request.zoomScale
         )
-        let key = maxPixelSize.map { "\(request.identity)_\($0)" } ?? "\(request.identity)_full"
+        let key: String
+        if let zoomScale = request.zoomScale, zoomScale < 1 {
+            key = maxPixelSize.map { "\(request.identity)_zoom_\($0)" }
+                ?? "\(request.identity)_full"
+        } else {
+            key = maxPixelSize.map { "\(request.identity)_\($0)" }
+                ?? "\(request.identity)_full"
+        }
 
         if let cached = memory.object(forKey: key as NSString) {
             return cached
@@ -99,33 +113,48 @@ actor ImageCache {
         inFlight.removeAll()
     }
 
-    /// 表示モードごとに、画面に出る解像度を超えない最大ピクセル長を求める。
-    private static func maxPixelSize(
+    /// 表示モードまたは自由ズームの倍率から、画面に出る解像度を超えない
+    /// 最大ピクセル長を求める。100%以上はフルデコード（nil）にする。
+    static func maxPixelSize(
         imagePixelSize: CGSize,
         displaySize: CGSize,
         scale: CGFloat,
-        mode: ImageDisplayMode
+        mode: ImageDisplayMode,
+        zoomScale: CGFloat? = nil
     ) -> Int? {
-        guard mode != .actualSize else { return nil }
-
-        let displayPixels = CGSize(width: displaySize.width * scale, height: displaySize.height * scale)
-        guard displayPixels.width > 0, displayPixels.height > 0 else { return nil }
-
         let originalMax = max(imagePixelSize.width, imagePixelSize.height)
-        let factor: CGFloat
-        switch mode {
-        case .fit:
-            factor = min(
-                displayPixels.width / imagePixelSize.width,
-                displayPixels.height / imagePixelSize.height
+        guard originalMax > 0 else { return nil }
+
+        let needed: CGFloat
+        if let zoomScale {
+            guard zoomScale < 1 else { return nil }
+            needed = originalMax * zoomScale
+        } else {
+            guard mode != .actualSize else { return nil }
+
+            let displayPixels = CGSize(
+                width: displaySize.width * scale,
+                height: displaySize.height * scale
             )
-        case .width:
-            factor = displayPixels.width / imagePixelSize.width
-        case .actualSize:
-            return nil
+            guard displayPixels.width > 0, displayPixels.height > 0 else {
+                return nil
+            }
+
+            let factor: CGFloat
+            switch mode {
+            case .fit:
+                factor = min(
+                    displayPixels.width / imagePixelSize.width,
+                    displayPixels.height / imagePixelSize.height
+                )
+            case .width:
+                factor = displayPixels.width / imagePixelSize.width
+            case .actualSize:
+                return nil
+            }
+            needed = min(originalMax * factor, originalMax)
         }
 
-        let needed = min(originalMax * factor, originalMax)
         guard needed > 1 else { return nil }
 
         // リサイズ中のキャッシュ揺れを抑えるため128px単位に切り上げる。

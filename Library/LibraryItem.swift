@@ -32,4 +32,8 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
 
     /// `image_files` のうち `is_missing = 0` の行数。Finder表示の分岐に使う。
     let liveFileCount: Int
+
+    /// ファイル行が0件になったときに記録した、最後に確認できたパス。
+    /// ファイル行がある画像では nil。
+    let lastSeenPath: String?
 }

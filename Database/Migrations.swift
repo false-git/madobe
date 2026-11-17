@@ -1,10 +1,11 @@
 import Foundation
 import GRDB
 
-/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4、v4はM5、v5はM6の範囲。
+/// スキーマのマイグレーション。v1はM2、v2はM3、v3はM4、v4はM5、
+/// v5はM6、v6はM7の範囲。
 /// 既存DBを壊さないよう、適用済みの版は変更しない。
 enum Migrations {
-    static let allIdentifiers = ["v1", "v2", "v3", "v4", "v5"]
+    static let allIdentifiers = ["v1", "v2", "v3", "v4", "v5", "v6"]
 
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -13,6 +14,7 @@ enum Migrations {
         registerV3(&migrator)
         registerV4(&migrator)
         registerV5(&migrator)
+        registerV6(&migrator)
         return migrator
     }
 
@@ -50,6 +52,17 @@ enum Migrations {
         return migrator
     }
 
+    /// テストでv5のDBを作るときだけ使う。
+    static var v5OnlyMigrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV1(&migrator)
+        registerV2(&migrator)
+        registerV3(&migrator)
+        registerV4(&migrator)
+        registerV5(&migrator)
+        return migrator
+    }
+
     private static func registerV1(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v1") { db in
             try db.execute(sql: v1SQL)
@@ -78,6 +91,12 @@ enum Migrations {
     private static func registerV5(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v5") { db in
             try db.execute(sql: v5SQL)
+        }
+    }
+
+    private static func registerV6(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v6") { db in
+            try db.execute(sql: v6SQL)
         }
     }
 
@@ -236,5 +255,11 @@ enum Migrations {
     ALTER TABLE images ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'
       CHECK (media_type IN ('image', 'video'));
     ALTER TABLE images ADD COLUMN duration_ms INTEGER;
+    """
+
+    private static let v6SQL = """
+    -- M7-4: ファイル行が失われた画像の、最後に確認できたパス。
+    -- ファイル行が1件でもある画像ではNULLにする。
+    ALTER TABLE images ADD COLUMN last_seen_path TEXT;
     """
 }

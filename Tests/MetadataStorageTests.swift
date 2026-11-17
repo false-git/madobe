@@ -32,7 +32,7 @@ struct MetadataStorageTests {
         let applied = try await database.pool.read { db in
             try Migrations.migrator.appliedIdentifiers(db).sorted()
         }
-        #expect(applied == ["v1", "v2", "v3", "v4", "v5"])
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5", "v6"])
         #expect(try await countRows(database, table: "images") == 2)
         #expect(try await countRows(database, table: "image_files") == 2)
 

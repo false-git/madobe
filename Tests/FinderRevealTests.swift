@@ -10,9 +10,10 @@ struct FinderRevealTests {
         let action = FinderRevealPlan.make(
             targetImageIDs: [1],
             itemsByID: [1: item],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { _ in false }
         )
-        #expect(action == .reveal(["/tmp/a.png"]))
+        #expect(action == .reveal([file("/tmp/a.png")]))
     }
 
     @Test("multiple live paths become a submenu")
@@ -21,9 +22,13 @@ struct FinderRevealTests {
         let action = FinderRevealPlan.make(
             targetImageIDs: [1],
             itemsByID: [1: item],
-            livePathsByImageID: [1: ["/tmp/a.png", "/tmp/b.png"]]
+            livePathsByImageID: [1: ["/tmp/a.png", "/tmp/b.png"]],
+            directoryExists: { _ in false }
         )
-        #expect(action == .submenu(paths: ["/tmp/a.png", "/tmp/b.png"]))
+        #expect(action == .submenu(targets: [
+            file("/tmp/a.png"),
+            file("/tmp/b.png"),
+        ]))
     }
 
     @Test("an unloaded multi-path image falls back to its representative")
@@ -32,33 +37,90 @@ struct FinderRevealTests {
         let action = FinderRevealPlan.make(
             targetImageIDs: [1],
             itemsByID: [1: item],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { _ in false }
         )
-        #expect(action == .reveal(["/tmp/a.png"]))
+        #expect(action == .reveal([file("/tmp/a.png")]))
     }
 
-    @Test("missing images are disabled")
-    func missingImage() {
-        let item = makeItem(id: 1, path: "/tmp/a.png", isMissing: true, liveFileCount: 0)
+    @Test("a missing image reveals its existing parent directory")
+    func missingImageRevealsParent() {
+        let item = makeItem(
+            id: 1,
+            path: "/photos/library/a.png",
+            isMissing: true,
+            liveFileCount: 0
+        )
         let action = FinderRevealPlan.make(
             targetImageIDs: [1],
             itemsByID: [1: item],
-            livePathsByImageID: [1: ["/tmp/a.png"]]
+            livePathsByImageID: [:],
+            directoryExists: { $0 == "/photos/library" }
+        )
+        #expect(action == .reveal([directory("/photos/library")]))
+    }
+
+    @Test("a missing image with no parent directory is disabled")
+    func missingImageWithoutParent() {
+        let item = makeItem(
+            id: 1,
+            path: "/photos/library/a.png",
+            isMissing: true,
+            liveFileCount: 0
+        )
+        let action = FinderRevealPlan.make(
+            targetImageIDs: [1],
+            itemsByID: [1: item],
+            livePathsByImageID: [:],
+            directoryExists: { _ in false }
         )
         #expect(action == .disabled)
     }
 
-    @Test("multiple images reveal their representatives and skip missing ones")
+    @Test("multiple images include live files and missing parents")
     func multipleImages() {
-        let first = makeItem(id: 1, path: "/tmp/a.png", liveFileCount: 1)
-        let second = makeItem(id: 2, path: "/tmp/b.png", liveFileCount: 1)
-        let missing = makeItem(id: 3, path: "/tmp/c.png", isMissing: true, liveFileCount: 0)
+        let first = makeItem(id: 1, path: "/photos/a.png", liveFileCount: 1)
+        let second = makeItem(id: 2, path: "/photos/b.png", liveFileCount: 1)
+        let missing = makeItem(
+            id: 3,
+            path: "/photos/gone/c.png",
+            isMissing: true,
+            liveFileCount: 0
+        )
         let action = FinderRevealPlan.make(
             targetImageIDs: [1, 2, 3, 1],
             itemsByID: [1: first, 2: second, 3: missing],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { $0 == "/photos/gone" }
         )
-        #expect(action == .reveal(["/tmp/a.png", "/tmp/b.png"]))
+        #expect(action == .reveal([
+            file("/photos/a.png"),
+            file("/photos/b.png"),
+            directory("/photos/gone"),
+        ]))
+    }
+
+    @Test("duplicate parent directories are removed")
+    func deduplicatesParentDirectories() {
+        let first = makeItem(
+            id: 1,
+            path: "/photos/gone/a.png",
+            isMissing: true,
+            liveFileCount: 0
+        )
+        let second = makeItem(
+            id: 2,
+            path: "/photos/gone/b.png",
+            isMissing: true,
+            liveFileCount: 0
+        )
+        let action = FinderRevealPlan.make(
+            targetImageIDs: [1, 2],
+            itemsByID: [1: first, 2: second],
+            livePathsByImageID: [:],
+            directoryExists: { $0 == "/photos/gone" }
+        )
+        #expect(action == .reveal([directory("/photos/gone")]))
     }
 
     @Test("duplicate representative paths are removed")
@@ -68,9 +130,10 @@ struct FinderRevealTests {
         let action = FinderRevealPlan.make(
             targetImageIDs: [1, 2],
             itemsByID: [1: first, 2: second],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { _ in false }
         )
-        #expect(action == .reveal(["/tmp/same.png"]))
+        #expect(action == .reveal([file("/tmp/same.png")]))
     }
 
     @Test("empty selections and images without a path are disabled")
@@ -79,13 +142,21 @@ struct FinderRevealTests {
         #expect(FinderRevealPlan.make(
             targetImageIDs: [],
             itemsByID: [1: noPath],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { _ in true }
         ) == .disabled)
         #expect(FinderRevealPlan.make(
             targetImageIDs: [1],
             itemsByID: [1: noPath],
-            livePathsByImageID: [:]
+            livePathsByImageID: [:],
+            directoryExists: { _ in true }
         ) == .disabled)
+    }
+
+    @Test("parent directory is derived from the representative path")
+    func parentDirectory() {
+        #expect(FinderRevealPlan.parentDirectory(of: "/photos/gone/a.png") == "/photos/gone")
+        #expect(FinderRevealPlan.parentDirectory(of: "/a.png") == "/")
     }
 
     @Test("live file paths exclude missing rows and follow representative order")
@@ -136,6 +207,14 @@ struct FinderRevealTests {
     }
 }
 
+private func file(_ path: String) -> FinderRevealTarget {
+    FinderRevealTarget(path: path, isDirectory: false)
+}
+
+private func directory(_ path: String) -> FinderRevealTarget {
+    FinderRevealTarget(path: path, isDirectory: true)
+}
+
 private func makeItem(
     id: Int64,
     path: String?,
@@ -162,6 +241,7 @@ private func makeItem(
         sourceSize: 100,
         sourceMTime: 100,
         isMissing: isMissing,
-        liveFileCount: liveFileCount
+        liveFileCount: liveFileCount,
+        lastSeenPath: nil
     )
 }

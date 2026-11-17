@@ -71,11 +71,12 @@ struct DatabaseMigrationTests {
         #expect(imageColumns.contains("metadata_parser_version"))
         #expect(imageColumns.contains("media_type"))
         #expect(imageColumns.contains("duration_ms"))
+        #expect(imageColumns.contains("last_seen_path"))
 
         let applied = try await temporary.database.pool.read { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
         }
-        #expect(applied == ["v1", "v2", "v3", "v4", "v5"])
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5", "v6"])
     }
 
     @Test("v4 database is backed up before v5 and keeps its data")
@@ -119,7 +120,7 @@ struct DatabaseMigrationTests {
         let applied = try await database.pool.read { db in
             try Migrations.migrator.appliedIdentifiers(db).sorted()
         }
-        #expect(applied == ["v1", "v2", "v3", "v4", "v5"])
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5", "v6"])
 
         let row = try await database.pool.read { db -> (String, Int64?) in
             guard let row = try Row.fetchOne(
@@ -141,6 +142,87 @@ struct DatabaseMigrationTests {
         #expect(item.rating == 3)
         #expect(item.isFavorite)
         #expect(try await countRows(database, table: "image_tags") == 1)
+
+        let backups = try FileManager.default.contentsOfDirectory(
+            at: backupDirectory,
+            includingPropertiesForKeys: nil
+        )
+        #expect(backups.count == 1)
+    }
+
+    @Test("v5 database is backed up before v6 and keeps its data")
+    func migratesV5ToV6WithBackup() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "madobe-v6-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let databaseURL = directory.appending(path: "library.sqlite")
+        let queue = try DatabaseQueue(path: databaseURL.path)
+        try Migrations.v5OnlyMigrator.migrate(queue)
+        try await queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO images
+                  (sha256, width, height, format, media_type, duration_ms,
+                   rating, is_favorite, added_at, view_count)
+                VALUES ('v5-video', 1280, 720, 'mp4', 'video', 3000,
+                        4, 1, '2026-01-01T00:00:00.000Z', 3)
+                """)
+            let imageID = db.lastInsertedRowID
+            try db.execute(sql: """
+                INSERT INTO image_files
+                  (image_id, path, file_name, size, mtime, is_missing,
+                   sort_key, name_sort_key)
+                VALUES (?, '/tmp/v5-video.mp4', 'v5-video.mp4', 100, 100, 0,
+                        'v5', 'v5')
+                """, arguments: [imageID])
+            try db.execute(sql: "INSERT INTO tags (name) VALUES ('v5-tag')")
+            let tagID = db.lastInsertedRowID
+            try db.execute(
+                sql: "INSERT INTO image_tags (image_id, tag_id) VALUES (?, ?)",
+                arguments: [imageID, tagID]
+            )
+            try db.execute(sql: """
+                INSERT INTO collections (name, created_at)
+                VALUES ('v5-collection', '2026-01-01T00:00:00.000Z')
+                """)
+            let collectionID = db.lastInsertedRowID
+            try db.execute(sql: """
+                INSERT INTO collection_items
+                  (collection_id, image_id, position, added_at)
+                VALUES (?, ?, 0, '2026-01-01T00:00:00.000Z')
+                """, arguments: [collectionID, imageID])
+        }
+        try queue.close()
+
+        let backupDirectory = directory.appending(
+            path: DatabaseBackup.directoryName,
+            directoryHint: .isDirectory
+        )
+        let database = try LibraryDatabase(url: databaseURL, backupDirectory: backupDirectory)
+        defer { try? database.pool.close() }
+
+        let applied = try await database.pool.read { db in
+            try Migrations.migrator.appliedIdentifiers(db).sorted()
+        }
+        #expect(applied == ["v1", "v2", "v3", "v4", "v5", "v6"])
+
+        let lastSeenPath = try await database.pool.read { db in
+            try String.fetchOne(
+                db,
+                sql: "SELECT last_seen_path FROM images WHERE sha256 = 'v5-video'"
+            )
+        }
+        #expect(lastSeenPath == nil)
+
+        let item = try #require(try await database.fetchItems(filter: .all).first)
+        #expect(item.mediaType == .video)
+        #expect(item.durationMS == 3000)
+        #expect(item.rating == 4)
+        #expect(item.isFavorite)
+        #expect(item.lastSeenPath == nil)
+        #expect(try await countRows(database, table: "image_tags") == 1)
+        #expect(try await countRows(database, table: "collection_items") == 1)
 
         let backups = try FileManager.default.contentsOfDirectory(
             at: backupDirectory,

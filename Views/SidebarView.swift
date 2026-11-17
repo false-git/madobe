@@ -36,15 +36,6 @@ struct SidebarView: View {
                     }
             }
 
-            Section("フォルダ") {
-                ForEach(library.folders) { folder in
-                    if let id = folder.id {
-                        folderRow(folder, id: id)
-                            .tag(LibraryFilter.folder(id))
-                    }
-                }
-            }
-
             Section {
                 ForEach(library.collections) { collection in
                     if let id = collection.id {
@@ -63,6 +54,25 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("新規コレクション")
+                }
+            }
+
+            Section("フォルダ") {
+                ForEach(folderRows) { row in
+                    switch row {
+                    case .groupHeader(let group):
+                        folderGroupHeaderRow(group)
+                    case .folder(let sidebarFolder):
+                        if let folder = foldersByID[sidebarFolder.id] {
+                            folderRow(
+                                folder,
+                                id: sidebarFolder.id,
+                                depth: sidebarFolder.depth,
+                                childGroup: sidebarFolder.childGroup
+                            )
+                            .tag(LibraryFilter.folder(sidebarFolder.id))
+                        }
+                    }
                 }
             }
 
@@ -160,8 +170,33 @@ struct SidebarView: View {
         .tag(filter)
     }
 
-    private func folderRow(_ folder: FolderRecord, id: Int64) -> some View {
+    private func folderRow(
+        _ folder: FolderRecord,
+        id: Int64,
+        depth: Int,
+        childGroup: FolderSidebarGroup?
+    ) -> some View {
         HStack(spacing: 6) {
+            Group {
+                if let childGroup {
+                    Button {
+                        library.toggleFolderGroup(childGroup.id)
+                    } label: {
+                        Image(systemName: childGroup.isExpanded
+                            ? "chevron.down"
+                            : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(childGroup.isExpanded ? "折りたたむ" : "開く")
+                } else {
+                    Color.clear
+                        .frame(width: 12, height: 1)
+                }
+            }
+
             Image(systemName: "folder")
                 .foregroundStyle(.secondary)
 
@@ -188,6 +223,7 @@ struct SidebarView: View {
                     .foregroundStyle(.orange)
             }
         }
+        .padding(.leading, CGFloat(depth) * 12)
         .contextMenu {
             Button("登録解除", role: .destructive) {
                 folderToRemove = folder
@@ -198,6 +234,57 @@ struct SidebarView: View {
             .disabled(library.isScanning)
         }
         .help(helpText(for: folder))
+    }
+
+    private func folderGroupHeaderRow(_ group: FolderSidebarGroup) -> some View {
+        Button {
+            library.toggleFolderGroup(group.id)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: group.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .frame(width: 12)
+
+                Text(group.label)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Text("\(folderGroupCount(group))")
+                    .font(.caption)
+                    .monospacedDigit()
+
+                Color.clear
+                    .frame(width: 12, height: 1)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.leading, CGFloat(group.depth) * 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(group.id)
+    }
+
+    private func folderGroupCount(_ group: FolderSidebarGroup) -> Int {
+        group.allFolderIDs.reduce(0) { total, folderID in
+            total + library.count(for: .folder(folderID))
+        }
+    }
+
+    private var folderRows: [FolderSidebarRow] {
+        FolderSidebarTree.makeRows(
+            folders: library.folders,
+            collapsedGroupIDs: library.collapsedFolderGroupIDs
+        )
+    }
+
+    private var foldersByID: [Int64: FolderRecord] {
+        Dictionary(
+            uniqueKeysWithValues: library.folders.compactMap { folder in
+                folder.id.map { ($0, folder) }
+            }
+        )
     }
 
     private func collectionRow(_ collection: CollectionRecord, id: Int64) -> some View {

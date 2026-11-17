@@ -1,47 +1,100 @@
 import Foundation
 
+struct FinderRevealTarget: Hashable, Sendable {
+    let path: String
+    let isDirectory: Bool
+}
+
 /// Finderに表示するときのメニュー構造。
 enum FinderRevealAction: Equatable, Sendable {
     case disabled
-    case reveal([String])
-    case submenu(paths: [String])
+    case reveal([FinderRevealTarget])
+    case submenu(targets: [FinderRevealTarget])
 }
 
 enum FinderRevealPlan {
     static func make(
         targetImageIDs: [Int64],
         itemsByID: [Int64: LibraryItem],
-        livePathsByImageID: [Int64: [String]]
+        livePathsByImageID: [Int64: [String]],
+        directoryExists: (String) -> Bool
     ) -> FinderRevealAction {
         let uniqueIDs = unique(targetImageIDs)
         guard !uniqueIDs.isEmpty else { return .disabled }
 
         if uniqueIDs.count == 1, let imageID = uniqueIDs.first {
-            guard let item = itemsByID[imageID], !item.isMissing else {
+            guard let item = itemsByID[imageID] else { return .disabled }
+
+            if item.liveFileCount > 0 {
+                let cached = livePathsByImageID[imageID] ?? []
+                let paths = cached.isEmpty
+                    ? item.sourcePath.map { [$0] } ?? []
+                    : cached
+                guard !paths.isEmpty else { return .disabled }
+
+                let targets = paths.map {
+                    FinderRevealTarget(path: $0, isDirectory: false)
+                }
+                return targets.count > 1
+                    ? .submenu(targets: targets)
+                    : .reveal(targets)
+            }
+
+            guard let directory = existingParentDirectory(
+                of: item.sourcePath,
+                directoryExists: directoryExists
+            ) else {
                 return .disabled
             }
-
-            let cached = livePathsByImageID[imageID] ?? []
-            let paths = cached.isEmpty
-                ? item.sourcePath.map { [$0] } ?? []
-                : cached
-            guard !paths.isEmpty else { return .disabled }
-
-            return paths.count > 1 ? .submenu(paths: paths) : .reveal(paths)
+            return .reveal([
+                FinderRevealTarget(path: directory, isDirectory: true),
+            ])
         }
 
-        var paths: [String] = []
-        var seen = Set<String>()
+        var targets: [FinderRevealTarget] = []
+        var seen = Set<FinderRevealTarget>()
         for imageID in uniqueIDs {
-            guard let item = itemsByID[imageID], !item.isMissing,
-                  let path = item.sourcePath,
-                  seen.insert(path).inserted else {
+            guard let item = itemsByID[imageID],
+                  let path = item.sourcePath else {
                 continue
             }
-            paths.append(path)
+
+            if item.liveFileCount > 0 {
+                let target = FinderRevealTarget(path: path, isDirectory: false)
+                if seen.insert(target).inserted {
+                    targets.append(target)
+                }
+            } else if let directory = existingParentDirectory(
+                of: path,
+                directoryExists: directoryExists
+            ) {
+                let target = FinderRevealTarget(
+                    path: directory,
+                    isDirectory: true
+                )
+                if seen.insert(target).inserted {
+                    targets.append(target)
+                }
+            }
         }
 
-        return paths.isEmpty ? .disabled : .reveal(paths)
+        return targets.isEmpty ? .disabled : .reveal(targets)
+    }
+
+    static func parentDirectory(of path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: false)
+            .deletingLastPathComponent()
+            .path
+    }
+
+    private static func existingParentDirectory(
+        of path: String?,
+        directoryExists: (String) -> Bool
+    ) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        let parent = parentDirectory(of: path)
+        guard !parent.isEmpty, parent != path else { return nil }
+        return directoryExists(parent) ? parent : nil
     }
 
     private static func unique(_ values: [Int64]) -> [Int64] {

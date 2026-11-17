@@ -10,34 +10,36 @@ struct FinderRevealMenuItem: View {
         case .disabled:
             Button("Finderに表示") {}
                 .disabled(true)
-                .help("実在するファイルがありません")
+                .help("実在するファイルまたは親ディレクトリがありません")
 
-        case .reveal(let paths):
+        case .reveal(let targets):
             Button("Finderに表示") {
-                reveal(paths)
+                reveal(targets)
             }
 
-        case .submenu(let paths):
+        case .submenu(let targets):
             Menu("Finderに表示") {
-                ForEach(paths, id: \.self) { path in
-                    Button(path) {
-                        reveal([path])
+                ForEach(targets, id: \.self) { target in
+                    Button(target.path) {
+                        reveal([target])
                     }
                 }
 
                 Divider()
 
                 Button("すべて表示") {
-                    reveal(paths)
+                    reveal(targets)
                 }
             }
         }
     }
 
-    private func reveal(_ paths: [String]) {
-        guard !paths.isEmpty else { return }
+    private func reveal(_ targets: [FinderRevealTarget]) {
+        guard !targets.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(
-            paths.map { URL(fileURLWithPath: $0, isDirectory: false) }
+            targets.map {
+                URL(fileURLWithPath: $0.path, isDirectory: $0.isDirectory)
+            }
         )
     }
 }

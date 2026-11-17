@@ -64,6 +64,10 @@ enum AppSettings {
     /// 追加先（ターゲット）コレクションのID。未設定はキーなし。
     static let targetCollectionIDKey = "targetCollectionID"
 
+    /// サイドバーのフォルダグループのうち、折りたたみ中のもの。
+    /// 保存するのは閉じているグループのID（親ディレクトリの絶対パス）だけ。
+    static let folderSidebarCollapsedGroupsKey = "folderSidebarCollapsedGroups"
+
     /// スライドショーの既定値。
     static let slideshowIntervalSecondsKey = "slideshowIntervalSeconds"
     static let slideshowEndBehaviorKey = "slideshowEndBehavior"
