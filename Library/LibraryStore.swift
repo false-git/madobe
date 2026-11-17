@@ -784,6 +784,35 @@ final class LibraryStore {
         filePathsAccessOrder.append(imageID)
     }
 
+    /// インスペクタで missing のパス記録を1件削除する。
+    /// 画像の最後の1行なら、DB側で `last_seen_path` を記録してから行を消す。
+    @discardableResult
+    func deleteMissingFileRecord(imageID: Int64, path: String) async -> Bool {
+        guard let service else { return false }
+
+        do {
+            let result = try await service.deleteMissingFileRecord(
+                imageID: imageID,
+                path: path
+            )
+            guard result.deleted else {
+                showFeedback("パスの記録を削除できませんでした", style: .info)
+                return false
+            }
+
+            filePathsByImageID.removeValue(forKey: imageID)
+            filePathsAccessOrder.removeAll { $0 == imageID }
+
+            await reloadItems()
+            await refreshCounts()
+            showFeedback("パスの記録を削除しました", style: .success)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     // MARK: - Missing purge
 
     var isPurgeSheetPresented: Bool {
