@@ -63,6 +63,7 @@ final class LibraryStore {
     private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
 
     private var scanTask: Task<Void, Never>?
+    private var unregisteredMissingTask: Task<Void, Never>?
     private var queuedFolders: [FolderRecord] = []
     private var didStart = false
     private var lastItemReload = Date.distantPast
@@ -166,6 +167,7 @@ final class LibraryStore {
         await refreshCounts()
         startMetadataBackfill()
         startMissingRepair()
+        startUnregisteredMissingCheck()
         refreshFolderWatchers()
     }
 
@@ -1340,6 +1342,32 @@ final class LibraryStore {
             }
         }
         missingRepair.start()
+    }
+
+    /// 登録解除などで folder_id が NULL のまま残った行の実体を確認する。
+    /// ボリュームルートが到達可能なときだけ missing を確定する。
+    private func startUnregisteredMissingCheck() {
+        guard let database else { return }
+
+        unregisteredMissingTask?.cancel()
+        unregisteredMissingTask = Task { [weak self] in
+            let engine = UnregisteredMissingEngine(database: database)
+            guard let stats = try? await engine.run(),
+                  stats.updated > 0,
+                  !Task.isCancelled else {
+                return
+            }
+
+            guard let self else { return }
+            await self.reloadItems()
+            await self.refreshCounts()
+
+            if PerformanceLog.isEnabled {
+                PerformanceLog.logger.info(
+                    "missing.unregistered checked=\(stats.checked, privacy: .public) updated=\(stats.updated, privacy: .public) deferred=\(stats.deferred, privacy: .public)"
+                )
+            }
+        }
     }
 
     func refreshReachability() async {

@@ -512,10 +512,12 @@ struct LibraryStoreTests {
         let folder = try await database.addFolder(path: folderURL.path)
         let folderID = try #require(folder.id)
         let imageID = try await insertImage(database, sha256: "unregister-image")
+        let imageURL = folderURL.appending(path: "a.png")
+        try Data("image".utf8).write(to: imageURL)
         _ = try await insertFile(
             database,
             imageID: imageID,
-            path: folderURL.appending(path: "a.png").path,
+            path: imageURL.path,
             folderID: folderID
         )
         try database.pool.close()

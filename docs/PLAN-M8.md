@@ -5,7 +5,7 @@
 - 前提：M7完了・mainへマージ済み（`a811c25`）。DBはv6。テスト243件。`M8` ブランチで作業する
 - 参考：`docs/PLAN-M4.md`（パーサとFTS）、`docs/PLAN-M7.md`（`last_seen_path`、インスペクタのパス表示）、`docs/MEASURE-M7.md`（回帰の基準値）
 - 作成日：2026-11-17
-- 状態：M8-1、M8-2完了（2026-11-17）。M8-3は未着手。ユーザー確認後に次の段階へ進む
+- 状態：M8-1、M8-2（未登録行のmissing確定を含む）完了（2026-11-17）。M8-3は未着手。ユーザー確認後に次の段階へ進む
 
 ## 1. ゴールと受け入れ
 
@@ -67,6 +67,7 @@ M8の受け入れ（SPEC §12 M8）：
 | 周辺表示 | 削除後に一覧・サイドバー件数・インスペクタを再読み込みする。フォルダ件数は実在行だけを数えるため変わらないことをテストで固定する | spec-m8 §3.2 |
 | 注記文言 | 「最後に確認されたパス」の「現在このパスには別の内容があります」は既存のまま変えない | M8の範囲外。手動削除でも出る場合があることは§12に記載し、必要なら別途提案する |
 | Finderに表示 | 実在行・missing行とも、メニュー組み立て時に親ディレクトリの実在を確認し、到達できないパスは選択肢から除く。有効な項目が無ければ無効化する | グリッドで、親ディレクトリごと消えた古い実在行がFinderの選択肢に残っていたため（M8-2のフォロー） |
+| 未登録行のmissing確定 | 起動時バックグラウンドで `folder_id IS NULL AND is_missing = 0` の行を確認し、ボリュームルートが到達可能でファイル／親ディレクトリの不在を確認できた行だけ `is_missing = 1` にする | 登録解除や登録外フォルダの削除で残った行が実在扱いのままになり、インスペクタとFinderに現れていたため（M8-2のフォロー） |
 | テスト | Swift Testing。既存243件を維持し、Comfyの解釈・再解析・検索・削除を追加する | 既存構成に合わせる |
 | 計測 | 既存の `--filters`／`--search`／`--sorts` に加え、`MadobeBench --metadata-backfill` を追加して再解析時間を測る | 実装と同じ `MetadataBackfillEngine` を通す |
 | ドキュメント | `docs/MEASURE-M8.md` を追加し、実測値と未確認項目を記録する | AGENTS.md §3 |
@@ -417,6 +418,23 @@ GUIの確認（ユーザー確認待ち）：
 - 削除後に一覧・インスペクタ・件数が矛盾しない
 - 実在行・Finderに表示・パージが従来どおり
 
+### 6.6 未登録行の missing 確定（フォロー）
+
+背景：`folder_id` が NULL の行は走査対象外のため、登録解除や登録外フォルダの削除で実体が消えても `is_missing = 0` のまま残る。インスペクタで「実体なし」にならず、Finderの選択肢にも出ていた。
+
+成果物：
+
+- `Library/PathReachability.swift`：登録フォルダ・未登録パス共通の到達性判定（`MissingPurgePlanner` と共用）
+- `Database/UnregisteredMissingQueries.swift`：`folder_id IS NULL AND is_missing = 0` の候補取得と、確認済み行の missing 化
+- `Library/UnregisteredMissingEngine.swift`：バッチ単位の確認。ファイルが存在すれば変更せず、親ディレクトリまたはボリュームルートの不在を確認できた行だけ missing にする。ルート到達不可は変更しない
+- `LibraryStore.start()`：起動時にバックグラウンドで実行し、更新があった場合だけ一覧・件数を再読み込みする
+- `Tests/UnregisteredMissingTests.swift`：親なし、ファイルあり、親ありファイルなし、未マウント、登録行除外、複数パスの一部だけ missing
+
+非目標：
+
+- 登録フォルダの走査・missing判定の変更
+- 未登録行の自動削除（パージは従来どおり画像単位・明示操作）
+
 ## 7. M8-3：仕上げと受け入れ計測
 
 ### 7.1 計測項目
@@ -467,6 +485,11 @@ GUIの確認（ユーザー確認待ち）：
 | `Tests/MetadataParserTests.swift` | Comfyの解釈・チャンク読み取りの追加 |
 | `Tests/MetadataStorageTests.swift` | 再解析・パーサ版数の追加 |
 | `Tests/SearchTests.swift` | Comfyの検索・絞り込みの追加 |
+| `Library/FinderRevealPlan.swift` | 到達不能な実在パスをFinderの選択肢から除外 |
+| `Library/PathReachability.swift` | 新規。登録フォルダ・未登録パス共通の到達性判定 |
+| `Library/UnregisteredMissingEngine.swift` | 新規。未登録行の実在確認とmissing化 |
+| `Database/UnregisteredMissingQueries.swift` | 新規。未登録実在行の候補取得とmissing更新 |
+| `Tests/UnregisteredMissingTests.swift` | 新規。未登録行のmissing確定 |
 | `Tests/MissingFileDeletionTests.swift` | 新規。削除の全ケース |
 | `Tools/library-benchmark.swift` | `--metadata-backfill` の追加 |
 | `project.yml` | 新規ファイルがMadobe／MadobeTests／MadobeBenchの対象に入ることを確認（Metadata・Databaseはディレクトリ指定で自動） |
