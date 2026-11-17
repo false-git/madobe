@@ -73,7 +73,7 @@ final class MetadataBackfillCoordinator {
         )) ?? 0
         processed = 0
         skipped = 0
-        var cursor: Int64 = 0
+        var cursor: Int64 = .max
 
         defer {
             isRunning = false
@@ -92,11 +92,11 @@ final class MetadataBackfillCoordinator {
             let candidates = (try? await database.fetchMetadataCandidates(
                 limit: 25,
                 reachableFolderIDs: ids,
-                afterImageID: cursor
+                beforeImageID: cursor
             )) ?? []
             guard !candidates.isEmpty else { break }
 
-            cursor = candidates.map(\.imageID).max() ?? cursor
+            cursor = candidates.map(\.imageID).min() ?? cursor
             let batch = await Task.detached(priority: .utility) {
                 MetadataBackfillEngine.makeBatch(from: candidates)
             }.value

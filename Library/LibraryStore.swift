@@ -30,6 +30,8 @@ final class LibraryStore {
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var dataRevision = 0
+    /// バックフィルで生成メタデータが更新された回数。開いているインスペクタ・ビューアの再取得に使う。
+    private(set) var metadataRevision = 0
     private(set) var tagFocusRequest = 0
     private(set) var searchFocusRequest = 0
     private(set) var modelSuggestions: [String] = []
@@ -1292,6 +1294,9 @@ final class LibraryStore {
 
     private func startMetadataBackfill() {
         guard let metadataBackfill else { return }
+        metadataBackfill.onBatchCompleted = { [weak self] in
+            self?.metadataRevision &+= 1
+        }
         metadataBackfill.updateReachableFolders(reachableFolderIDs)
         metadataBackfill.start()
     }

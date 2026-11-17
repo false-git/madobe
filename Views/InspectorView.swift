@@ -155,8 +155,10 @@ struct InspectorView: View {
             guard !Task.isCancelled else { return }
             filePaths = paths
         }
-        .task(id: item.imageID) {
-            metadata = nil
+        .task(id: "\(item.imageID)_\(library.metadataRevision)") {
+            if metadata?.imageID != item.imageID {
+                metadata = nil
+            }
             isLoadingMetadata = true
             let loaded = await library.imageMetadata(for: item.imageID)
             guard !Task.isCancelled else { return }

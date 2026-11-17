@@ -65,10 +65,11 @@ extension LibraryDatabase {
     }
 
     /// 到達可能なフォルダにある未処理画像の候補。同じ画像が複数ファイルを持つ場合は複数行。
+    /// 再解析は新しい画像から進める（利用者が直近に追加した画像を先に表示できるようにする）。
     func fetchMetadataCandidates(
         limit: Int,
         reachableFolderIDs: Set<Int64>,
-        afterImageID: Int64 = 0
+        beforeImageID: Int64 = .max
     ) async throws -> [MetadataCandidate] {
         guard limit > 0, !reachableFolderIDs.isEmpty else { return [] }
         return try await pool.read { db in
@@ -82,13 +83,13 @@ extension LibraryDatabase {
                     FROM images i
                     JOIN image_files f ON f.image_id = i.id AND f.is_missing = 0
                     WHERE (i.metadata_state = 0 OR i.metadata_parser_version < ?)
-                      AND i.id > ?
+                      AND i.id < ?
                       AND f.folder_id IN (\(placeholders))
-                    ORDER BY i.id, f.id
+                    ORDER BY i.id DESC, f.id
                     LIMIT ?
                     """,
                 arguments: StatementArguments(
-                    [Int64(MetadataParserVersion.current), afterImageID]
+                    [Int64(MetadataParserVersion.current), beforeImageID]
                         + Array(reachableFolderIDs)
                         + [Int64(limit)]
                 )

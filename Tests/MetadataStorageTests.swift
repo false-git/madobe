@@ -531,6 +531,41 @@ struct MetadataStorageTests {
         """#
     }
 
+    @Test("reanalysis candidates are processed newest first")
+    func candidatesNewestFirst() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "candidate-order")
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let older = try await insertImage(temporary.database, sha256: "candidate-older")
+        let newer = try await insertImage(temporary.database, sha256: "candidate-newer")
+        for (imageID, name) in [(older, "older.png"), (newer, "newer.png")] {
+            _ = try await insertFile(
+                temporary.database,
+                imageID: imageID,
+                path: folderURL.appending(path: name).path,
+                folderID: folderID
+            )
+        }
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET metadata_state = 2, metadata_parser_version = 1
+                    WHERE id IN (?, ?)
+                    """,
+                arguments: [older, newer]
+            )
+        }
+
+        let candidates = try await temporary.database.fetchMetadataCandidates(
+            limit: 10,
+            reachableFolderIDs: [folderID]
+        )
+        #expect(candidates.map(\.imageID) == [newer, older])
+    }
+
     @Test("metadata updates through the batch API refresh FTS")
     func batchUpdateRefreshesFTS() async throws {
         let temporary = try TemporaryLibrary()

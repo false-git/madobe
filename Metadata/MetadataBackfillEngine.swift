@@ -22,17 +22,17 @@ struct MetadataBackfillEngine: Sendable {
         onProgress: @Sendable (MetadataBackfillStats) async -> Void = { _ in }
     ) async throws -> MetadataBackfillStats {
         var stats = MetadataBackfillStats()
-        var cursor: Int64 = 0
+        var cursor: Int64 = .max
 
         while !Task.isCancelled {
             let candidates = try await database.fetchMetadataCandidates(
                 limit: batchSize,
                 reachableFolderIDs: reachableFolderIDs,
-                afterImageID: cursor
+                beforeImageID: cursor
             )
             guard !candidates.isEmpty else { break }
 
-            cursor = candidates.map(\.imageID).max() ?? cursor
+            cursor = candidates.map(\.imageID).min() ?? cursor
             let batch = await Task.detached(priority: .utility) {
                 Self.makeBatch(from: candidates)
             }.value

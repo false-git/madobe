@@ -45,7 +45,7 @@ M8の受け入れ（SPEC §12 M8）：
 | パーサ版数 | `MetadataParserVersion.current` を1から2へ上げる | spec-m8 §2.3。SPEC §6.2の運用どおり |
 | 再解析の対象 | `metadata_state = 0` の行に加え、`metadata_parser_version < 2` の行を候補にする。状態を一括で0へ戻すことはしない | 到達できないNAS画像の表示中メタデータを、再解析完了まで「解析中」に落とさないため。SPEC §6.2に合わせる |
 | 再解析の失敗 | 旧版行の再解析で読み取りに失敗したら、その画像はDB更新をスキップする。既存の解析済み値を消さず、`metadata_parser_version` も上げないため、次回以降も候補に残る | 一時的な読み取り失敗で値と再試行機会を失わないため。新規の未処理行の失敗は従来どおり `.failed` |
-| 再解析の順序 | 既存どおり画像IDの昇順、到達可能な登録フォルダの実在行だけ。スキャン中は既存のコーディネータが一時停止する | 既存のバックフィルの流れを変えない |
+| 再解析の順序 | 到達可能な登録フォルダの実在行だけを対象に、画像IDの新しい順で処理する。スキャン中は既存のコーディネータが一時停止する | 直近に追加した画像を先に埋め、利用中の画像が表示されるまでの待ちを短くする。既存のバッチ・一時停止の流れは変えない |
 | サンプラの特定 | 出力ノード（`SaveImage`／`PreviewImage`）から入力リンクを遡り、最も近い実行系サンプラを優先する。到達できなければ、`positive` と seed 系入力を持つノードをノードID昇順で選ぶ | 高解像度化などでサンプラが複数あるとき、最終出力に使われたものを選ぶ |
 | サンプラの種類 | `KSampler`、`KSamplerAdvanced`、`SamplerCustom`、`SamplerCustomAdvanced` を扱う。`SamplerCustomAdvanced` は `guider` から positive／negative／model／cfg を取る | spec-m8 §2.2の「SamplerCustom系」 |
 | プロンプトの辿り方 | 入力キーの許可リスト（`positive`／`negative`／`conditioning`／`conditioning_1`／`conditioning_2`／`conditioning_from`／`conditioning_to`）だけを辿る。positive の探索中は `negative` を辿らない（逆も同じ） | ControlNetやConditioningCombineを素通りしつつ、正負の混入を防ぐ |
