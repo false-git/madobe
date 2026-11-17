@@ -1,97 +1,161 @@
-# M8 計測メモ
+# M8 実測メモ：ComfyUIプロンプト対応と missing 記録の削除
 
-- 作成：2026-11-17
-- 状態：M8-1・M8-2完了時点の暫定記録。M8-3の性能計測（一覧・検索のp95、再解析の通し時間）は未実施で、実施後に本書へ追記する
-- 対象：`docs/PLAN-M8.md`
+- 計測日：2026-11-17
+- 対象：`M8` ブランチ（M8-1〜M8-3完了時点）
+- 環境：MacBook Air（Apple Silicon、32GB RAM）、ローカルSSD。macOS 27.2。実ライブラリの再解析はSMBのNASに接続して計測
+- ビルド：`xcodegen generate` → `xcodebuild build` → `xcodebuild test`。ベンチはRelease
+- 数値：p95はnearest-rank、ウォームアップ1回＋30回。特に断らない限り1回の実行値
 
-## 1. テスト件数
+## 1. 結果の要約
 
-| 段階 | 件数 | 増分 |
-| --- | ---: | --- |
-| M7完了 | 243 | — |
-| M8-1 | 264 | +21（ComfyUIパーサ、チャンク読み取り、再解析、検索・絞り込み） |
-| M8-2 | 279 | +15（missing削除7、Finder表示2、未登録行のmissing確定6） |
+| 項目 | 実測 | 目標 | 判定 |
+| --- | --- | --- | --- |
+| テスト | 279件成功 | 既存回帰なし | 成功 |
+| 一覧「すべて」（21,622画像） | p50 81.9ms / p95 83.1ms | p95 150ms以内 | 目標内 |
+| 一覧「フォルダ」（21,622画像） | p50 82.7ms / p95 88.6ms | p95 150ms以内 | 目標内 |
+| プロンプト検索（21,622画像） | p50 80.8ms / p95 82.0ms | p95 150ms以内 | 目標内 |
+| プロンプト検索2 | p50 80.0ms / p95 82.9ms | p95 150ms以内 | 目標内 |
+| モデル検索 | p50 9.8ms / p95 10.1ms | p95 150ms以内 | 目標内 |
+| LoRA検索 | p50 30.2ms / p95 30.5ms | p95 150ms以内 | 目標内 |
+| Seed検索 | p50 0.1ms / p95 0.2ms | p95 150ms以内 | 目標内 |
+| ★4以上 | p50 31.2ms / p95 31.8ms | p95 150ms以内 | 目標内 |
+| 複合検索 | p50 5.6ms / p95 5.8ms | p95 150ms以内 | 目標内 |
+| 並び（6種） | 最大 p95 96.4ms（★） | p95 150ms以内 | 目標内 |
+| 再解析 21,622件（ローカルSSD、合成PNG） | 中央値 4,587.4ms（4,234.0 / 4,587.4 / 4,598.5） | 実測を記録 | 記録のみ |
+| 再解析 1,141件（実ライブラリ、NAS） | 177,512.5ms（約2分58秒） | 実測を記録 | 記録のみ |
+| 実Krea2画像の抽出 | プロンプト・モデル・Seed・Steps・CFG・サンプラーを取得 | 受け入れ1 | DBで確認（GUIはユーザー確認待ち） |
+| ビューア送り | 未再計測 | p95 50ms以内 | 未確認（ビューアのコード変更なし） |
 
-- すべて `xcodebuild test` で成功
-- M8-1の264件には、実ファイル確認後に追加したFlux形式（`clip_l`／`t5xxl`）と、再解析順（新しい順）のテストを含む
+## 2. 一覧・検索・並びのp95
 
-## 2. 実ファイル構造確認（M8-1 §5.7）
+21,622件の合成v6 DB（`--seed-metadata 21622` 済み、ファイル実体なし）を使用した。`MadobeBench --p95` は各クエリをウォームアップ1回＋30回実行する。
 
-2026-11-17に、Krea2で生成された実PNG 1件の `prompt` チャンクを確認した。個人パスは記載しない。
+```
+db open: 136.2ms (includes backup and migration)
+p95 filter all: items=21622 count=21622 n=30 median=81.9ms p95=83.1ms max=83.3ms
+p95 filter favorites: items=0 count=0 n=30 median=0.0ms p95=0.1ms max=0.1ms
+p95 filter rating4: items=7206 count=7206 n=30 median=31.8ms p95=32.1ms max=32.2ms
+p95 filter recentlyAdded: items=200 count=200 n=30 median=0.9ms p95=1.0ms max=1.1ms
+p95 filter recentlyViewed: items=0 count=0 n=30 median=0.2ms p95=0.2ms max=0.2ms
+p95 filter missing: items=0 count=0 n=30 median=2.9ms p95=2.9ms max=2.9ms
+p95 filter folder: items=21622 count=21622 n=30 median=82.7ms p95=88.6ms max=88.9ms
+p95 search prompt: items=21622 count=21622 n=30 median=80.8ms p95=82.0ms max=103.4ms
+p95 search prompt2: items=21622 count=21622 n=30 median=80.0ms p95=82.9ms max=84.2ms
+p95 search model: items=2163 count=2163 n=30 median=9.8ms p95=10.1ms max=10.2ms
+p95 search seed: items=1 count=1 n=30 median=0.1ms p95=0.2ms max=0.2ms
+p95 search lora: items=4325 count=4325 n=30 median=30.2ms p95=30.5ms max=30.6ms
+p95 search rating4: items=7206 count=7206 n=30 median=31.2ms p95=31.8ms max=32.1ms
+p95 search combined: items=721 count=721 n=30 median=5.6ms p95=5.8ms max=5.9ms
+p95 sort fileName: items=21622 n=30 median=81.3ms p95=81.6ms max=81.7ms
+p95 sort addedAtDesc: items=21622 n=30 median=81.1ms p95=83.0ms max=102.4ms
+p95 sort addedAtAsc: items=21622 n=30 median=76.7ms p95=78.4ms max=80.5ms
+p95 sort fileDateDesc: items=21622 n=30 median=81.7ms p95=82.4ms max=83.5ms
+p95 sort fileDateAsc: items=21622 n=30 median=80.5ms p95=82.6ms max=96.4ms
+p95 sort rating: items=21622 n=30 median=95.5ms p95=96.4ms max=117.5ms
+```
 
-### 2.1 チャンク
+- 最大p95は並び「★」の96.4msで、目標150ms以内
+- 初回の `db open` 136.2msはバックアップとv6移行を含む
 
-- `prompt`（tEXt、1,189バイト）のみ
-- `parameters` なし、`workflow` なし
-- ノード数：9
-- 入力値のリンクは `[ノードID, 出力番号]` の配列
+## 3. 再解析の所要時間
 
-### 2.2 class_type と入力キー
+### 3.1 21,622件の合成PNG（ローカルSSD）
 
-| ノード | class_type | 入力キー |
+1×1の合成PNG（495バイト）にComfyUI形式の `prompt` チャンクを埋め、21,622件のファイル行と一致させた。各実行前に `metadata_state = 2`、`metadata_parser_version = 1` へ戻している。
+
+```
+metadata: pendingBefore=21622 processed=21622 updated=21622 skipped=0 duration=4234.0ms
+metadata states before: pending=0 parsed=0 none=21622 failed=0
+metadata states after:  pending=0 parsed=21622 none=0 failed=0
+```
+
+| 実行 | 所要時間 | processed | updated | skipped |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 4,234.0ms | 21,622 | 21,622 | 0 |
+| 2 | 4,587.4ms | 21,622 | 21,622 | 0 |
+| 3 | 4,598.5ms | 21,622 | 21,622 | 0 |
+| 中央値 | 4,587.4ms | 21,622 | 21,622 | 0 |
+
+- 実行後の状態：parsed=21,622、version=2
+- 2回目以降の `db open` は3.0ms
+- M4のForge形式バックフィル（1,144.9ms）より遅い。`prompt` チャンクのJSON解釈と、`parameters`／`prompt` の両方の読み取りが増えたため。バックグラウンド処理で、目標時間は設けていない
+
+### 3.2 実ライブラリ（1,191件、NAS）
+
+実DBのコピーで、画像1,191件のうち登録フォルダ配下かつ実在行を持つ1,141件を再解析した。1回の実行。
+
+```
+metadata: pendingBefore=1141 processed=1141 updated=1141 skipped=0 duration=177512.5ms
+metadata states before: pending=0 parsed=0 none=1191 failed=0
+metadata states after:  pending=0 parsed=931 none=260 failed=0
+```
+
+- 所要時間：177,512.5ms（約2分58秒）
+- 1,141件を処理し、読み取り失敗によるskipは0
+- 残り50行は `folder_id` が NULL の未登録行のため、バックフィル候補外（version 1のまま）
+- この実行でComfyUIの `raw_parameters` を持つ画像が13件になった
+
+### 3.3 アプリ起動時の確認
+
+- 該当のKrea2画像を旧状態（`metadata_state = 2`、`metadata_parser_version = 1`）に戻したDBコピーで、アプリ起動後12秒以内にパース済み・version 2になった
+- 未登録の実体なし行11件も、起動後12秒以内に `is_missing = 1` になった
+- これはM8-1の「新しい画像から再解析する」とM8-2の未登録行確認の動作確認で、通し時間の計測値ではない
+
+## 4. ComfyUI画像の検索・絞り込み
+
+実ライブラリの再解析後のDBで、インデックスと列の値を確認した。
+
+| 確認 | 結果 |
+| --- | ---: |
+| `raw_parameters` が `{` で始まるComfyUI画像 | 13件 |
+| FTSで「日本人」を含む行 | 4件 |
+| モデル `Moody-Krea-Mix-v8_00001__clean-int8_convrot.safetensors` | 13件 |
+| Seed `1734207933` | 1件 |
+
+- 検索・モデル／Seed絞り込みは既存のFTS・列検索を使うため、追加のUI・SQLはない
+- アプリの検索クエリ経路（`LibraryQuery` / `fetchItems`）でのComfyヒットは単体テストで確認済み
+
+## 5. 受け入れ状況
+
+| # | 受け入れ | 状況 |
 | --- | --- | --- |
-| 1 | `UNETLoader` | `unet_name`, `weight_dtype` |
-| 2 | `CLIPLoader` | `clip_name`, `type`, `device`（`type` は `krea2`） |
-| 3 | `VAELoader` | `vae_name` |
-| 4 | `CLIPTextEncode` | `clip`, `text` |
-| 5 | `ConditioningZeroOut` | `conditioning` |
-| 6 | `EmptyLatentImage` | `batch_size`, `height`, `width` |
-| 7 | `KSampler` | `cfg`, `denoise`, `latent_image`, `model`, `negative`, `positive`, `sampler_name`, `scheduler`, `seed`, `steps` |
-| 8 | `VAEDecode` | `samples`, `vae` |
-| 9 | `SaveImage` | `filename_prefix`, `images` |
+| 1 | Krea2画像のプロンプト・モデル・Seed・LoRAがインスペクタに出る | 実ファイルの抽出は確認。LoRAは対象画像に無し。GUIはユーザー確認待ち |
+| 2 | ComfyUI画像がプロンプト検索・モデル／LoRA絞り込みに出る | 単体テストと実DBのFTS・モデル・Seed件数で確認。GUIはユーザー確認待ち |
+| 3 | 登録済みComfyUI画像が再解析で遡って埋まる | 実ライブラリ1,141件の再解析で確認 |
+| 4 | Forge画像の抽出が壊れていない | 既存テストと21,622件の再解析（parsed）で確認 |
+| 5 | missingパスだけ記録削除でき、パス全文がダイアログに出る | 単体テストで確認。GUIはユーザー確認待ち |
+| 6 | 最後のパス削除で「最後に確認されたパス」付きの実体なしになる | 単体テストで確認。GUIはユーザー確認待ち |
+| 7 | 実在パス表示・Finder表示・パージを壊さない | 既存テストと追加テストで確認。FinderのGUIはユーザー確認待ち |
+| 8 | DBスキーマ変更なし、一覧・検索p95 150ms以内 | スキーマ変更なし。最大p95 96.4ms |
 
-### 2.3 抽出結果
+## 6. 未確認項目
 
-| 項目 | 結果 |
-| --- | --- |
-| プロンプト | 抽出できた（日本語の1文） |
-| Negative | NULL（`ConditioningZeroOut` 経由） |
-| モデル | `unet_name` の値 |
-| Seed | 1734207933 |
-| Steps | 8 |
-| CFG | 1.0 |
-| サンプラー | `euler_ancestral` |
-| LoRA | なし |
+- ComfyUI画像の検索・モデル／LoRA／Seed絞り込みのGUI操作（ユーザー確認待ち）
+- インスペクタのmissing削除、Finderに表示のGUI操作（ユーザー確認待ち）
+- ビューア送り（キー入力から表示まで50ms）の再計測。M8ではビューアのコードを変えていないため、M7の実測（ローカルp95 12.4ms、NAS p95 26.2ms）をそのまま扱う
+- 21,622件の実NAS再解析。今回はローカル21,622件（合成）と実NAS1,141件を測った
+- 再解析中のグリッドスクロール・ビューア操作の体感（ユーザー確認待ち）
+- メモリ使用量（M8では新しい常駐キャッシュを追加していない）
 
-### 2.4 確認できたこと・未確認のこと
+## 7. 実行コマンド
 
-確認できたこと：
+```sh
+xcodegen generate
+xcodebuild -project Madobe.xcodeproj -scheme Madobe \
+  -configuration Debug -derivedDataPath .build build
+xcodebuild -project Madobe.xcodeproj -scheme Madobe \
+  -destination 'platform=macOS' test
 
-- Krea2の実ファイルは、標準的な `KSampler` ワークフローで、専用のテキストエンコードは `CLIPTextEncode` の `text` だった
-- 負プロンプトは `ConditioningZeroOut` でゼロ化されており、`negative_prompt` をNULLにする扱いで正しい
-- モデルは `UNETLoader` の `unet_name`、Seed・Steps・CFG・サンプラーは `KSampler` から取れた
-- パーサは実ファイルで受け入れ条件1のプロンプト・モデル・Seedを満たした（LoRAはこの画像に無し）
+xcodebuild -project Madobe.xcodeproj -scheme MadobeBench \
+  -configuration Release -derivedDataPath .build build
 
-未確認のこと：
+# 一覧・検索・並びのp95
+MADOBE_DATA_ROOT=/tmp/madobe-m8-bench \
+MADOBE_CACHE_ROOT=/tmp/madobe-m8-cache \
+  .build/Build/Products/Release/MadobeBench --p95
 
-- Krea2の他のテンプレート（専用ノードを使う別構成）
-- `SamplerCustomAdvanced` の実ファイル例
-- 独自ノードで `text` 以外の入力キーを使うワークフロー
-
-## 3. 再解析の動作確認（暫定）
-
-- M8-1の修正後、DBコピー上で該当画像を旧状態（`metadata_state = 2`、`metadata_parser_version = 1`）に戻し、アプリを起動したところ、12秒以内に `metadata_state = 1`、`metadata_parser_version = 2` になり、プロンプト・モデル・Seedが入った
-- これはM8-1の「新しい画像から再解析する」変更の確認であり、ライブラリ全体の通し時間はM8-3で測る
-
-### 3.1 未登録行の missing 確定（M8-2フォロー）
-
-- 実DBに、親ディレクトリごと消えた未登録行（`folder_id = NULL`、`is_missing = 0`）が11行（8画像）あった
-- 実DBのコピーでこの11行を `is_missing = 0` に戻し、アプリを起動したところ、12秒以内に11行すべてが `is_missing = 1` になった
-- 同じ内容を持つ登録フォルダ内の2行は、ファイルが実在するため `is_missing = 0` のまま維持された
-- 対象のボリュームルート（`/Volumes/<name>`）が到達可能な場合だけ確定するため、NAS未マウント時は変更しない
-- GUIの表示反映はユーザー確認待ち
-
-## 4. M8-3で計測する項目
-
-- 一覧・検索・並びの p50／p95／max（21,622件のDB、ウォームアップ1回＋30回）
-- 再解析の通し時間（processed／updated／skipped、経過時間）
-- 再解析後のComfy画像の検索・モデル／LoRA／Seed絞り込み
-- ビューア送りの回帰（`viewer.navigation`）
-- GUIの体感（インスペクタ表示、グリッドのFinder表示、missing削除）はユーザー確認待ち
-
-## 5. 未確認項目
-
-- 実Krea2画像のインスペクタ表示・検索のGUI確認（ユーザー確認待ち）
-- M8-2のインスペクタ操作（ゴミ箱ボタン／確認ダイアログ／右クリックメニュー）のGUI確認（ユーザー確認待ち）
-- グリッドのFinder表示から到達不能パスを除外したことのGUI確認（ユーザー確認待ち）
-- 一覧・検索のp95、再解析の通し時間（M8-3）
+# 再解析（DBコピーで実行する）
+MADOBE_DATA_ROOT=/tmp/madobe-m8-reanalysis \
+MADOBE_CACHE_ROOT=/tmp/madobe-m8-cache \
+  .build/Build/Products/Release/MadobeBench --metadata
+```

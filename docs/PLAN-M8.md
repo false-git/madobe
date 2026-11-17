@@ -5,7 +5,7 @@
 - 前提：M7完了・mainへマージ済み（`a811c25`）。DBはv6。テスト243件。`M8` ブランチで作業する
 - 参考：`docs/PLAN-M4.md`（パーサとFTS）、`docs/PLAN-M7.md`（`last_seen_path`、インスペクタのパス表示）、`docs/MEASURE-M7.md`（回帰の基準値）
 - 作成日：2026-11-17
-- 状態：M8-1、M8-2（未登録行のmissing確定を含む）完了（2026-11-17）。M8-3は未着手。ユーザー確認後に次の段階へ進む
+- 状態：M8-1〜M8-3完了（2026-11-17）。`docs/MEASURE-M8.md` に実測を記録。受け入れ判定はユーザー確認待ちの項目を除き完了
 
 ## 1. ゴールと受け入れ
 
@@ -69,7 +69,7 @@ M8の受け入れ（SPEC §12 M8）：
 | Finderに表示 | 実在行・missing行とも、メニュー組み立て時に親ディレクトリの実在を確認し、到達できないパスは選択肢から除く。有効な項目が無ければ無効化する | グリッドで、親ディレクトリごと消えた古い実在行がFinderの選択肢に残っていたため（M8-2のフォロー） |
 | 未登録行のmissing確定 | 起動時バックグラウンドで `folder_id IS NULL AND is_missing = 0` の行を確認し、ボリュームルートが到達可能でファイル／親ディレクトリの不在を確認できた行だけ `is_missing = 1` にする | 登録解除や登録外フォルダの削除で残った行が実在扱いのままになり、インスペクタとFinderに現れていたため（M8-2のフォロー） |
 | テスト | Swift Testing。既存243件を維持し、Comfyの解釈・再解析・検索・削除を追加する | 既存構成に合わせる |
-| 計測 | 既存の `--filters`／`--search`／`--sorts` に加え、`MadobeBench --metadata-backfill` を追加して再解析時間を測る | 実装と同じ `MetadataBackfillEngine` を通す |
+| 計測 | 既存の `--filters`／`--search`／`--sorts` に加え、既存の `MadobeBench --metadata` で再解析時間を測る | 実装と同じ `MetadataBackfillEngine` を通す |
 | ドキュメント | `docs/MEASURE-M8.md` を追加し、実測値と未確認項目を記録する | AGENTS.md §3 |
 
 ### 2.1 spec-m8との差分・読み替え
@@ -442,7 +442,7 @@ GUIの確認（ユーザー確認待ち）：
 | 項目 | 方法 | 記録 |
 | --- | --- | --- |
 | 一覧・検索・並びの回帰 | `MadobeBench --filters`／`--search`／`--sorts`、ウォームアップ1回＋30回、p95 | p50／p95／max |
-| 再解析の所要時間 | `MadobeBench --metadata-backfill` を追加し、21,622件のDBコピーで実行 | 経過時間、processed、updated、skipped |
+| 再解析の所要時間 | 既存の `MadobeBench --metadata`（`MetadataBackfillEngine` を実行）を使い、21,622件の合成PNGと実ライブラリのコピーで実行 | 経過時間、processed、updated、skipped |
 | 再解析後の検索 | Comfy画像を含む検索・モデル／LoRA／Seed絞り込みのヒットと時間 | 件数とp95 |
 | ビューア送り | 既存の `viewer.navigation` を再確認（変更の影響がないこと） | p50／p95 |
 | メモリ・UI | 再解析中のスクロール・ビューア・スキャンが止まらないこと | 体感（ユーザー確認待ち） |
@@ -451,7 +451,7 @@ GUIの確認（ユーザー確認待ち）：
 
 1. テスト用データルートとキャッシュルートを分ける
 2. M7と同じ21,622枚のDBを使い、M8-1適用前の状態（version 1）をコピーして残す
-3. `MadobeBench --metadata-backfill` で再解析を通し、件数と所要時間を測る。到達できないフォルダは対象外として理由を記録する
+3. 既存の `MadobeBench --metadata` で再解析を通し、件数と所要時間を測る。到達できないフォルダは対象外として理由を記録する
 4. `MadobeBench --filters`／`--search`／`--sorts` を実行し、p95が150ms以内であることを確認する
 5. Comfy画像を検索・モデル／LoRA／Seedで絞り込み、ヒットすることを確認する
 6. GUIでForge画像とComfy画像のインスペクタを並べて確認する（ユーザー確認待ち）
@@ -491,7 +491,7 @@ GUIの確認（ユーザー確認待ち）：
 | `Database/UnregisteredMissingQueries.swift` | 新規。未登録実在行の候補取得とmissing更新 |
 | `Tests/UnregisteredMissingTests.swift` | 新規。未登録行のmissing確定 |
 | `Tests/MissingFileDeletionTests.swift` | 新規。削除の全ケース |
-| `Tools/library-benchmark.swift` | `--metadata-backfill` の追加 |
+| `Tools/library-benchmark.swift` | 既存の `--metadata` をそのまま使う（`MetadataBackfillEngine` を実行） |
 | `project.yml` | 新規ファイルがMadobe／MadobeTests／MadobeBenchの対象に入ることを確認（Metadata・Databaseはディレクトリ指定で自動） |
 | `docs/MEASURE-M8.md` | 新規。実測と未確認項目 |
 
@@ -543,7 +543,7 @@ DBスキーマ（`Migrations.swift`）、サムネイル、スライドショー
 
 成果物：
 
-- `MadobeBench --metadata-backfill`
+- 既存の `MadobeBench --metadata` による再解析時間
 - `docs/MEASURE-M8.md`
 - 一覧・検索・並びの回帰、再解析時間の実測
 - 未確認項目の整理
@@ -631,7 +631,7 @@ MADOBE_CACHE_ROOT=/tmp/madobe-m8-cache \
 # 再解析（DBのコピーで実行する）
 MADOBE_DATA_ROOT=/tmp/madobe-m8-db \
 MADOBE_CACHE_ROOT=/tmp/madobe-m8-cache \
-  .build/Build/Products/Release/MadobeBench --metadata-backfill
+  .build/Build/Products/Release/MadobeBench --metadata
 ```
 
 ### 11.4 signpost
