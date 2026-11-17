@@ -238,12 +238,14 @@ struct ViewerWindow: View {
             .task(id: videoLoadRequest) {
                 await loadVideo(request: videoLoadRequest)
             }
-            .task(id: viewer.currentImageID) {
+            .task(id: "\(viewer.currentImageID ?? -1)_\(library.metadataRevision)") {
                 guard let imageID = viewer.currentImageID else {
                     metadata = nil
                     return
                 }
-                metadata = nil
+                if metadata?.imageID != imageID {
+                    metadata = nil
+                }
                 let loaded = await library.imageMetadata(for: imageID)
                 guard !Task.isCancelled else { return }
                 metadata = loaded

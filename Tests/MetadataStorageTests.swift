@@ -262,6 +262,310 @@ struct MetadataStorageTests {
         #expect(try await temporary.database.fetchMetadata(imageID: real)?.state == .parsed)
     }
 
+    @Test("scan stores ComfyUI prompt metadata and indexes it")
+    func scanStoresComfyMetadata() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "comfy")
+        let imageURL = folderURL.appending(path: "krea.png")
+        try PNGChunkFixtures.writePNG(
+            at: imageURL,
+            chunks: [.tEXt(keyword: "prompt", text: comfyPrompt)]
+        )
+
+        let folder = try await temporary.database.addFolder(path: folderURL.path)
+        _ = try await scanFolder(folder, database: temporary.database)
+
+        let item = try #require(try await temporary.database.fetchItems(filter: .all).first)
+        let metadata = try #require(
+            try await temporary.database.fetchMetadata(imageID: item.imageID)
+        )
+
+        #expect(metadata.state == .parsed)
+        #expect(metadata.parserVersion == MetadataParserVersion.current)
+        #expect(metadata.prompt == "krea portrait")
+        #expect(metadata.negativePrompt == nil)
+        #expect(metadata.model == "krea2.safetensors")
+        #expect(metadata.seed == 777)
+        #expect(metadata.steps == 25)
+        #expect(metadata.cfgScale == 5.5)
+        #expect(metadata.sampler == "euler")
+        #expect(metadata.loras == [LoraEntry(name: "krea_style.safetensors", weight: 0.8)])
+
+        let search = try await temporary.database.fetchItems(
+            query: LibraryQuery(searchText: "krea")
+        )
+        #expect(search.map(\.imageID) == [item.imageID])
+        let model = try await temporary.database.fetchItems(
+            query: LibraryQuery(model: "krea2.safetensors")
+        )
+        #expect(model.map(\.imageID) == [item.imageID])
+        let lora = try await temporary.database.fetchItems(
+            query: LibraryQuery(loraName: "krea_style")
+        )
+        #expect(lora.map(\.imageID) == [item.imageID])
+        let seed = try await temporary.database.fetchItems(
+            query: LibraryQuery(seed: 777)
+        )
+        #expect(seed.map(\.imageID) == [item.imageID])
+    }
+
+    @Test("reanalysis fills an old-version Comfy image")
+    func reanalysisFillsComfyImage() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "reanalysis")
+        let imageURL = folderURL.appending(path: "krea.png")
+        try PNGChunkFixtures.writePNG(
+            at: imageURL,
+            chunks: [.tEXt(keyword: "prompt", text: comfyPrompt)]
+        )
+
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let imageID = try await insertImage(temporary.database, sha256: "reanalysis-krea")
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: imageURL.path,
+            folderID: folderID
+        )
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET metadata_state = 2, metadata_parser_version = 1
+                    WHERE id = ?
+                    """,
+                arguments: [imageID]
+            )
+        }
+
+        let engine = MetadataBackfillEngine(database: temporary.database, batchSize: 10)
+        #expect(try await temporary.database.fetchPendingMetadataCount(
+            reachableFolderIDs: [folderID]
+        ) == 1)
+        let stats = try await engine.run(reachableFolderIDs: [folderID])
+
+        #expect(stats.processed == 1)
+        let metadata = try #require(
+            try await temporary.database.fetchMetadata(imageID: imageID)
+        )
+        #expect(metadata.state == .parsed)
+        #expect(metadata.parserVersion == MetadataParserVersion.current)
+        #expect(metadata.prompt == "krea portrait")
+        #expect(metadata.model == "krea2.safetensors")
+    }
+
+    @Test("failed reanalysis keeps existing values and parser version")
+    func failedReanalysisKeepsExistingValues() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "reanalysis-failure")
+        let imageURL = folderURL.appending(path: "a.png")
+        try PNGChunkFixtures.writePNG(
+            at: imageURL,
+            chunks: [.tEXt(keyword: "parameters", text: parameters)]
+        )
+
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let imageID = try await insertImage(temporary.database, sha256: "reanalysis-failure")
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: imageURL.path,
+            folderID: folderID
+        )
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET prompt = 'keep prompt', negative_prompt = 'keep negative',
+                        seed = 111, model = 'keep model', sampler = 'keep sampler',
+                        steps = 10, cfg_scale = 5, loras = '[]',
+                        raw_parameters = 'keep raw',
+                        metadata_state = 1, metadata_parser_version = 1
+                    WHERE id = ?
+                    """,
+                arguments: [imageID]
+            )
+        }
+
+        // 読み取りに失敗するPNGへ差し替える（未対応のzTXt圧縮方式）。
+        var payload = Data("parameters".utf8)
+        payload.append(0)
+        payload.append(1)
+        payload.append(contentsOf: [0x78, 0x9C, 0x00])
+        try PNGChunkFixtures.writePNG(
+            at: imageURL,
+            chunks: [.raw(type: "zTXt", payload: payload)]
+        )
+
+        let engine = MetadataBackfillEngine(database: temporary.database, batchSize: 10)
+        let first = try await engine.run(reachableFolderIDs: [folderID])
+
+        #expect(first.processed == 0)
+        #expect(first.skipped == 1)
+
+        let kept = try #require(
+            try await temporary.database.fetchMetadata(imageID: imageID)
+        )
+        #expect(kept.prompt == "keep prompt")
+        #expect(kept.negativePrompt == "keep negative")
+        #expect(kept.seed == 111)
+        #expect(kept.model == "keep model")
+        #expect(kept.sampler == "keep sampler")
+        #expect(kept.steps == 10)
+        #expect(kept.cfgScale == 5)
+        #expect(kept.rawParameters == "keep raw")
+        #expect(kept.state == .parsed)
+        #expect(kept.parserVersion == 1)
+
+        // 失敗した行は候補に残り、次の実行でも再試行される。
+        let second = try await engine.run(reachableFolderIDs: [folderID])
+        #expect(second.processed == 0)
+        #expect(second.skipped == 1)
+
+        // 読める状態に戻れば、同じ行が再解析されて版数2になる。
+        try PNGChunkFixtures.writePNG(
+            at: imageURL,
+            chunks: [.tEXt(keyword: "prompt", text: comfyPrompt)]
+        )
+        let third = try await engine.run(reachableFolderIDs: [folderID])
+        #expect(third.processed == 1)
+
+        let updated = try #require(
+            try await temporary.database.fetchMetadata(imageID: imageID)
+        )
+        #expect(updated.state == .parsed)
+        #expect(updated.parserVersion == MetadataParserVersion.current)
+        #expect(updated.prompt == "krea portrait")
+        #expect(updated.model == "krea2.safetensors")
+    }
+
+    @Test("current parser version rows are not reanalysis candidates")
+    func currentVersionIsNotCandidate() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "candidate-version")
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let imageID = try await insertImage(temporary.database, sha256: "candidate-current")
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: folderURL.appending(path: "missing.png").path,
+            folderID: folderID
+        )
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET metadata_state = 2, metadata_parser_version = ?
+                    WHERE id = ?
+                    """,
+                arguments: [MetadataParserVersion.current, imageID]
+            )
+        }
+
+        let candidates = try await temporary.database.fetchMetadataCandidates(
+            limit: 10,
+            reachableFolderIDs: [folderID]
+        )
+        #expect(candidates.isEmpty)
+        #expect(try await temporary.database.fetchPendingMetadataCount(
+            reachableFolderIDs: [folderID]
+        ) == 0)
+    }
+
+    @Test("old non-PNG rows are marked none with the current parser version")
+    func oldNonPNGBecomesNone() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "old-jpeg")
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let imageID = try await insertImage(
+            temporary.database,
+            sha256: "old-jpeg",
+            format: "jpeg"
+        )
+        _ = try await insertFile(
+            temporary.database,
+            imageID: imageID,
+            path: folderURL.appending(path: "photo.jpg").path,
+            folderID: folderID
+        )
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET metadata_state = 2, metadata_parser_version = 1
+                    WHERE id = ?
+                    """,
+                arguments: [imageID]
+            )
+        }
+
+        let engine = MetadataBackfillEngine(database: temporary.database)
+        let stats = try await engine.run(reachableFolderIDs: [folderID])
+
+        #expect(stats.processed == 1)
+        let metadata = try #require(
+            try await temporary.database.fetchMetadata(imageID: imageID)
+        )
+        #expect(metadata.state == .none)
+        #expect(metadata.parserVersion == MetadataParserVersion.current)
+    }
+
+    private var comfyPrompt: String {
+        #"""
+        {"1":{"class_type":"UNETLoader","inputs":{"unet_name":"krea2.safetensors"}},
+         "2":{"class_type":"KreaTextEncode","inputs":{"text":"krea portrait"}},
+         "3":{"class_type":"LoraLoaderModelOnly","inputs":{"lora_name":"krea_style.safetensors","strength_model":0.8,"model":["1",0]}},
+         "4":{"class_type":"KSampler","inputs":{"seed":777,"steps":25,"cfg":5.5,"sampler_name":"euler","model":["3",0],"positive":["2",0]}},
+         "5":{"class_type":"VAEDecode","inputs":{"samples":["4",0]}},
+         "6":{"class_type":"SaveImage","inputs":{"images":["5",0]}}}
+        """#
+    }
+
+    @Test("reanalysis candidates are processed newest first")
+    func candidatesNewestFirst() async throws {
+        let temporary = try TemporaryLibrary()
+        defer { temporary.cleanup() }
+
+        let folderURL = try makeFolder(temporary, name: "candidate-order")
+        let folderID = try await insertFolder(temporary.database, path: folderURL.path)
+        let older = try await insertImage(temporary.database, sha256: "candidate-older")
+        let newer = try await insertImage(temporary.database, sha256: "candidate-newer")
+        for (imageID, name) in [(older, "older.png"), (newer, "newer.png")] {
+            _ = try await insertFile(
+                temporary.database,
+                imageID: imageID,
+                path: folderURL.appending(path: name).path,
+                folderID: folderID
+            )
+        }
+        try await temporary.database.pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE images
+                    SET metadata_state = 2, metadata_parser_version = 1
+                    WHERE id IN (?, ?)
+                    """,
+                arguments: [older, newer]
+            )
+        }
+
+        let candidates = try await temporary.database.fetchMetadataCandidates(
+            limit: 10,
+            reachableFolderIDs: [folderID]
+        )
+        #expect(candidates.map(\.imageID) == [newer, older])
+    }
+
     @Test("metadata updates through the batch API refresh FTS")
     func batchUpdateRefreshesFTS() async throws {
         let temporary = try TemporaryLibrary()

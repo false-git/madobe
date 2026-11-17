@@ -82,5 +82,5 @@ enum LoraCoding {
 
 /// メタデータ抽出の互換性管理用。パーサの挙動を変えたら上げる。
 enum MetadataParserVersion {
-    static let current = 1
+    static let current = 2
 }

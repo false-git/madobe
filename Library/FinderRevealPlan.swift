@@ -30,11 +30,14 @@ enum FinderRevealPlan {
                 let paths = cached.isEmpty
                     ? item.sourcePath.map { [$0] } ?? []
                     : cached
-                guard !paths.isEmpty else { return .disabled }
-
-                let targets = paths.map {
-                    FinderRevealTarget(path: $0, isDirectory: false)
+                let targets = fileTargets(
+                    paths: paths,
+                    directoryExists: directoryExists
+                )
+                guard !targets.isEmpty else {
+                    return .disabled
                 }
+
                 return targets.count > 1
                     ? .submenu(targets: targets)
                     : .reveal(targets)
@@ -60,8 +63,10 @@ enum FinderRevealPlan {
             }
 
             if item.liveFileCount > 0 {
-                let target = FinderRevealTarget(path: path, isDirectory: false)
-                if seen.insert(target).inserted {
+                for target in fileTargets(
+                    paths: [path],
+                    directoryExists: directoryExists
+                ) where seen.insert(target).inserted {
                     targets.append(target)
                 }
             } else if let directory = existingParentDirectory(
@@ -79,6 +84,27 @@ enum FinderRevealPlan {
         }
 
         return targets.isEmpty ? .disabled : .reveal(targets)
+    }
+
+    /// 親ディレクトリが実行時に存在するファイルだけを対象にする。
+    private static func fileTargets(
+        paths: [String],
+        directoryExists: (String) -> Bool
+    ) -> [FinderRevealTarget] {
+        var targets: [FinderRevealTarget] = []
+        var seen = Set<FinderRevealTarget>()
+
+        for path in paths {
+            guard existingParentDirectory(of: path, directoryExists: directoryExists) != nil else {
+                continue
+            }
+            let target = FinderRevealTarget(path: path, isDirectory: false)
+            if seen.insert(target).inserted {
+                targets.append(target)
+            }
+        }
+
+        return targets
     }
 
     static func parentDirectory(of path: String) -> String {

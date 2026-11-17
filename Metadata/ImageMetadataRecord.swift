@@ -30,6 +30,7 @@ struct MetadataCandidate: Equatable, Sendable {
     let format: String
     let path: String
     let folderID: Int64?
+    let parserVersion: Int
 }
 
 /// バックフィルで1画像分を更新する内容。

@@ -30,6 +30,8 @@ final class LibraryStore {
     private(set) var counts: [LibraryFilter: Int] = [:]
     private(set) var tagsRevision = 0
     private(set) var dataRevision = 0
+    /// バックフィルで生成メタデータが更新された回数。開いているインスペクタ・ビューアの再取得に使う。
+    private(set) var metadataRevision = 0
     private(set) var tagFocusRequest = 0
     private(set) var searchFocusRequest = 0
     private(set) var modelSuggestions: [String] = []
@@ -61,6 +63,7 @@ final class LibraryStore {
     private var queuedFolderChanges: [Int64: FolderChangeSet] = [:]
 
     private var scanTask: Task<Void, Never>?
+    private var unregisteredMissingTask: Task<Void, Never>?
     private var queuedFolders: [FolderRecord] = []
     private var didStart = false
     private var lastItemReload = Date.distantPast
@@ -164,6 +167,7 @@ final class LibraryStore {
         await refreshCounts()
         startMetadataBackfill()
         startMissingRepair()
+        startUnregisteredMissingCheck()
         refreshFolderWatchers()
     }
 
@@ -782,6 +786,35 @@ final class LibraryStore {
         filePathsAccessOrder.append(imageID)
     }
 
+    /// インスペクタで missing のパス記録を1件削除する。
+    /// 画像の最後の1行なら、DB側で `last_seen_path` を記録してから行を消す。
+    @discardableResult
+    func deleteMissingFileRecord(imageID: Int64, path: String) async -> Bool {
+        guard let service else { return false }
+
+        do {
+            let result = try await service.deleteMissingFileRecord(
+                imageID: imageID,
+                path: path
+            )
+            guard result.deleted else {
+                showFeedback("パスの記録を削除できませんでした", style: .info)
+                return false
+            }
+
+            filePathsByImageID.removeValue(forKey: imageID)
+            filePathsAccessOrder.removeAll { $0 == imageID }
+
+            await reloadItems()
+            await refreshCounts()
+            showFeedback("パスの記録を削除しました", style: .success)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     // MARK: - Missing purge
 
     var isPurgeSheetPresented: Bool {
@@ -1292,6 +1325,9 @@ final class LibraryStore {
 
     private func startMetadataBackfill() {
         guard let metadataBackfill else { return }
+        metadataBackfill.onBatchCompleted = { [weak self] in
+            self?.metadataRevision &+= 1
+        }
         metadataBackfill.updateReachableFolders(reachableFolderIDs)
         metadataBackfill.start()
     }
@@ -1306,6 +1342,32 @@ final class LibraryStore {
             }
         }
         missingRepair.start()
+    }
+
+    /// 登録解除などで folder_id が NULL のまま残った行の実体を確認する。
+    /// ボリュームルートが到達可能なときだけ missing を確定する。
+    private func startUnregisteredMissingCheck() {
+        guard let database else { return }
+
+        unregisteredMissingTask?.cancel()
+        unregisteredMissingTask = Task { [weak self] in
+            let engine = UnregisteredMissingEngine(database: database)
+            guard let stats = try? await engine.run(),
+                  stats.updated > 0,
+                  !Task.isCancelled else {
+                return
+            }
+
+            guard let self else { return }
+            await self.reloadItems()
+            await self.refreshCounts()
+
+            if PerformanceLog.isEnabled {
+                PerformanceLog.logger.info(
+                    "missing.unregistered checked=\(stats.checked, privacy: .public) updated=\(stats.updated, privacy: .public) deferred=\(stats.deferred, privacy: .public)"
+                )
+            }
+        }
     }
 
     func refreshReachability() async {

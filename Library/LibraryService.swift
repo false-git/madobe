@@ -42,6 +42,13 @@ actor LibraryService {
         try await database.markPathsPresent(paths)
     }
 
+    func deleteMissingFileRecord(
+        imageID: Int64,
+        path: String
+    ) async throws -> MissingFileDeletionResult {
+        try await database.deleteMissingFileRecord(imageID: imageID, path: path)
+    }
+
     func fetchMissingPurgeCandidates() async throws -> [MissingPurgeCandidate] {
         try await database.fetchMissingPurgeCandidates()
     }

@@ -8,6 +8,14 @@ struct InspectorView: View {
     @State private var metadata: ImageMetadataRecord?
     @State private var filePaths: [ImageFilePath] = []
     @State private var isLoadingMetadata = false
+    @State private var pathDeletionRequest: PathDeletionRequest?
+
+    private struct PathDeletionRequest: Identifiable, Equatable {
+        let imageID: Int64
+        let path: String
+
+        var id: String { "\(imageID)|\(path)" }
+    }
 
     var body: some View {
         Group {
@@ -92,20 +100,48 @@ struct InspectorView: View {
 
                     if !paths.isEmpty {
                         ForEach(paths, id: \.path) { entry in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.path)
-                                    .font(.caption)
-                                    .textSelection(.enabled)
-                                    .lineLimit(3)
-                                    .truncationMode(.middle)
-                                    .foregroundStyle(entry.isMissing ? Color.secondary : Color.primary)
+                            HStack(alignment: .top, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.path)
+                                        .font(.caption)
+                                        .textSelection(.enabled)
+                                        .lineLimit(3)
+                                        .truncationMode(.middle)
+                                        .foregroundStyle(entry.isMissing ? Color.secondary : Color.primary)
+                                    if entry.isMissing {
+                                        Text("実体なし")
+                                            .font(.caption2)
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+
+                                Spacer(minLength: 0)
+
                                 if entry.isMissing {
-                                    Text("実体なし")
-                                        .font(.caption2)
-                                        .foregroundStyle(.red)
+                                    Button {
+                                        pathDeletionRequest = PathDeletionRequest(
+                                            imageID: item.imageID,
+                                            path: entry.path
+                                        )
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                    .help("このパスの記録を削除…")
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .contextMenu {
+                                if entry.isMissing {
+                                    Button("記録を削除…", role: .destructive) {
+                                        pathDeletionRequest = PathDeletionRequest(
+                                            imageID: item.imageID,
+                                            path: entry.path
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else if let lastSeenPath {
                         VStack(alignment: .leading, spacing: 3) {
@@ -155,8 +191,10 @@ struct InspectorView: View {
             guard !Task.isCancelled else { return }
             filePaths = paths
         }
-        .task(id: item.imageID) {
-            metadata = nil
+        .task(id: "\(item.imageID)_\(library.metadataRevision)") {
+            if metadata?.imageID != item.imageID {
+                metadata = nil
+            }
             isLoadingMetadata = true
             let loaded = await library.imageMetadata(for: item.imageID)
             guard !Task.isCancelled else { return }
@@ -184,6 +222,36 @@ struct InspectorView: View {
                 return
             }
             preview = NSImage(data: data)
+        }
+        .confirmationDialog(
+            "パスの記録を削除しますか？",
+            isPresented: Binding(
+                get: { pathDeletionRequest != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        pathDeletionRequest = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible,
+            presenting: pathDeletionRequest
+        ) { request in
+            Button("記録を削除", role: .destructive) {
+                pathDeletionRequest = nil
+                Task {
+                    await library.deleteMissingFileRecord(
+                        imageID: request.imageID,
+                        path: request.path
+                    )
+                }
+            }
+            Button("キャンセル", role: .cancel) {
+                pathDeletionRequest = nil
+            }
+        } message: { request in
+            Text(
+                "\(request.path)\n\nこの操作は取り消せません。画像ファイル自体は削除されません。"
+            )
         }
     }
 
