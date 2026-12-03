@@ -285,6 +285,11 @@ struct ViewerWindow: View {
         }
         .background {
             WindowNumberReader { windowNumber = $0 }
+            WindowCloseObserver {
+                Task {
+                    await ImageCache.shared.removeAll(reason: .viewerClose)
+                }
+            }
         }
         .onAppear {
             video.resetPreferences()
@@ -396,7 +401,10 @@ struct ViewerWindow: View {
             viewer.resetZoom()
             cancelZoomDecode()
             finishNavigationMeasurement(item: nil)
-            slideshow.stop()
+            // 実際のウィンドウcloseは WindowCloseObserver が検知して
+            // ImageCacheを消去する。再構築でonDisappearが呼ばれても
+            // キャッシュを消さないよう、ここでは通知しない。
+            slideshow.stop(notify: false)
         }
     }
 
@@ -926,7 +934,8 @@ struct ViewerWindow: View {
                 // フルスクリーン中はウィンドウを閉じず、全画面を解除する。
                 NSApp.keyWindow?.toggleFullScreen(nil)
             } else {
-                slideshow.stop()
+                // ウィンドウclose時のImageCache消去は WindowCloseObserver が行う。
+                slideshow.stop(notify: false)
                 dismissWindow(id: "viewer")
             }
             return true
@@ -1395,6 +1404,11 @@ struct ViewerWindow: View {
                 }
                 viewer.currentImageID = id
             },
+            onStop: {
+                Task {
+                    await ImageCache.shared.removeAll(reason: .slideshowStop)
+                }
+            },
             mediaKind: { id in
                 library.items.first(where: { $0.id == id })?.mediaType == .video
                     ? .video
@@ -1436,7 +1450,7 @@ struct ViewerWindow: View {
         slideshow.setShuffled(value)
 
         if wasActive {
-            slideshow.stop()
+            slideshow.stop(notify: false)
             startSlideshow(startingAt: currentID)
         }
     }
