@@ -846,7 +846,10 @@ struct ViewerWindow: View {
 
     private func prefetch(around request: LoadRequest) async {
         // 原寸モードはフルデコードになるため先読みしない。
-        guard request.mode != .actualSize, let index = currentIndex else { return }
+        // 画像送りでこのタスクがキャンセルされたら、新しい先読みは始めない。
+        guard !Task.isCancelled,
+              request.mode != .actualSize,
+              let index = currentIndex else { return }
 
         let displaySize = CGSize(width: request.width, height: request.height)
         let items = orderedPlaybackItems
@@ -873,6 +876,7 @@ struct ViewerWindow: View {
             guard items.indices.contains(targetIndex) else { return nil }
             return imageRequest(for: items[targetIndex])
         }
+        guard !Task.isCancelled else { return }
         await ImageCache.shared.prefetch(
             backwardRequests,
             displaySize: displaySize,

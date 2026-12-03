@@ -226,6 +226,7 @@ actor ImageCache {
         scale: CGFloat,
         mode: ImageDisplayMode
     ) async {
+        guard !requests.isEmpty, !Task.isCancelled else { return }
         await withTaskGroup(of: Void.self) { group in
             for request in requests {
                 group.addTask {
