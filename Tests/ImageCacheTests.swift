@@ -129,30 +129,20 @@ struct ImageCacheTests {
 @Suite("Window close observer")
 @MainActor
 struct WindowCloseObserverTests {
-    @Test("notifies only on a real window close notification")
-    func notifiesOnClose() async {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
+    @Test("notifies on the close notification without creating an NSWindow")
+    func notifiesOnClose() {
+        let center = NotificationCenter()
+        let object = NSObject()
         let view = WindowCloseObserverView(frame: .zero)
-        window.contentView = view
 
         var closeCount = 0
         view.onClose = { closeCount += 1 }
-        view.attachToWindowIfNeeded()
+        view.observe(center: center, object: object)
 
-        NotificationCenter.default.post(
-            name: NSWindow.willCloseNotification,
-            object: window
-        )
-        await Task.yield()
+        center.post(name: NSWindow.willCloseNotification, object: object)
         #expect(closeCount == 1)
 
         view.onClose = nil
         view.detach()
-        window.close()
     }
 }

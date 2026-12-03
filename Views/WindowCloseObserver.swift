@@ -26,6 +26,7 @@ final class WindowCloseObserverView: NSView {
     var onClose: (@MainActor () -> Void)?
 
     private weak var observedWindow: NSWindow?
+    private var observedCenter: NotificationCenter?
     private var closeObserver: NSObjectProtocol?
 
     override func viewDidMoveToWindow() {
@@ -42,9 +43,18 @@ final class WindowCloseObserverView: NSView {
 
         detach()
         observedWindow = window
-        closeObserver = NotificationCenter.default.addObserver(
+        observe(center: .default, object: window)
+    }
+
+    /// テスト用。NSWindowを作らずに通知の登録・解除だけを確認できる。
+    func observe(center: NotificationCenter, object: Any) {
+        if let closeObserver {
+            (observedCenter ?? .default).removeObserver(closeObserver)
+        }
+        observedCenter = center
+        closeObserver = center.addObserver(
             forName: NSWindow.willCloseNotification,
-            object: window,
+            object: object,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -55,9 +65,10 @@ final class WindowCloseObserverView: NSView {
 
     func detach() {
         if let closeObserver {
-            NotificationCenter.default.removeObserver(closeObserver)
+            (observedCenter ?? .default).removeObserver(closeObserver)
         }
         closeObserver = nil
+        observedCenter = nil
         observedWindow = nil
     }
 }
