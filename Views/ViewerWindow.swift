@@ -853,9 +853,10 @@ struct ViewerWindow: View {
 
         let displaySize = CGSize(width: request.width, height: request.height)
         let items = orderedPlaybackItems
-        let forwardCount = slideshow.isPlaying
-            ? max(5, AppSettings.prefetchForwardCount)
-            : AppSettings.prefetchForwardCount
+        let forwardCount = ViewerPrefetchPlan.forwardCount(
+            isPlaying: slideshow.isPlaying,
+            configured: AppSettings.prefetchForwardCount
+        )
 
         let forwardRequests = (1...forwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index + offset
@@ -871,7 +872,10 @@ struct ViewerWindow: View {
 
         guard !Task.isCancelled else { return }
 
-        let backwardRequests = (1...AppSettings.prefetchBackwardCount).compactMap { offset -> ImageRequest? in
+        let backwardCount = ViewerPrefetchPlan.backwardCount(
+            configured: AppSettings.prefetchBackwardCount
+        )
+        let backwardRequests = (1...backwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index - offset
             guard items.indices.contains(targetIndex) else { return nil }
             return imageRequest(for: items[targetIndex])
