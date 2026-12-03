@@ -285,6 +285,11 @@ struct ViewerWindow: View {
         }
         .background {
             WindowNumberReader { windowNumber = $0 }
+            WindowCloseObserver {
+                Task {
+                    await ImageCache.shared.removeAll(reason: .viewerClose)
+                }
+            }
         }
         .onAppear {
             video.resetPreferences()
@@ -396,7 +401,10 @@ struct ViewerWindow: View {
             viewer.resetZoom()
             cancelZoomDecode()
             finishNavigationMeasurement(item: nil)
-            slideshow.stop()
+            // 実際のウィンドウcloseは WindowCloseObserver が検知して
+            // ImageCacheを消去する。再構築でonDisappearが呼ばれても
+            // キャッシュを消さないよう、ここでは通知しない。
+            slideshow.stop(notify: false)
         }
     }
 
@@ -838,13 +846,17 @@ struct ViewerWindow: View {
 
     private func prefetch(around request: LoadRequest) async {
         // 原寸モードはフルデコードになるため先読みしない。
-        guard request.mode != .actualSize, let index = currentIndex else { return }
+        // 画像送りでこのタスクがキャンセルされたら、新しい先読みは始めない。
+        guard !Task.isCancelled,
+              request.mode != .actualSize,
+              let index = currentIndex else { return }
 
         let displaySize = CGSize(width: request.width, height: request.height)
         let items = orderedPlaybackItems
-        let forwardCount = slideshow.isPlaying
-            ? max(5, AppSettings.prefetchForwardCount)
-            : AppSettings.prefetchForwardCount
+        let forwardCount = ViewerPrefetchPlan.forwardCount(
+            isPlaying: slideshow.isPlaying,
+            configured: AppSettings.prefetchForwardCount
+        )
 
         let forwardRequests = (1...forwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index + offset
@@ -860,11 +872,15 @@ struct ViewerWindow: View {
 
         guard !Task.isCancelled else { return }
 
-        let backwardRequests = (1...AppSettings.prefetchBackwardCount).compactMap { offset -> ImageRequest? in
+        let backwardCount = ViewerPrefetchPlan.backwardCount(
+            configured: AppSettings.prefetchBackwardCount
+        )
+        let backwardRequests = (1...backwardCount).compactMap { offset -> ImageRequest? in
             let targetIndex = index - offset
             guard items.indices.contains(targetIndex) else { return nil }
             return imageRequest(for: items[targetIndex])
         }
+        guard !Task.isCancelled else { return }
         await ImageCache.shared.prefetch(
             backwardRequests,
             displaySize: displaySize,
@@ -926,7 +942,8 @@ struct ViewerWindow: View {
                 // フルスクリーン中はウィンドウを閉じず、全画面を解除する。
                 NSApp.keyWindow?.toggleFullScreen(nil)
             } else {
-                slideshow.stop()
+                // ウィンドウclose時のImageCache消去は WindowCloseObserver が行う。
+                slideshow.stop(notify: false)
                 dismissWindow(id: "viewer")
             }
             return true
@@ -1395,6 +1412,11 @@ struct ViewerWindow: View {
                 }
                 viewer.currentImageID = id
             },
+            onStop: {
+                Task {
+                    await ImageCache.shared.removeAll(reason: .slideshowStop)
+                }
+            },
             mediaKind: { id in
                 library.items.first(where: { $0.id == id })?.mediaType == .video
                     ? .video
@@ -1436,7 +1458,7 @@ struct ViewerWindow: View {
         slideshow.setShuffled(value)
 
         if wasActive {
-            slideshow.stop()
+            slideshow.stop(notify: false)
             startSlideshow(startingAt: currentID)
         }
     }

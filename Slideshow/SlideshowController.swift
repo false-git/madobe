@@ -25,6 +25,7 @@ final class SlideshowController {
     @ObservationIgnored private var mediaKind: @MainActor (Int64) -> SlideshowMediaKind = { _ in .image }
     @ObservationIgnored private var videoDurationMS: @MainActor (Int64) -> Int64? = { _ in nil }
     @ObservationIgnored private var onShow: @MainActor (Int64) -> Void = { _ in }
+    @ObservationIgnored private var onStop: (@MainActor () -> Void)?
     @ObservationIgnored private var onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)?
     @ObservationIgnored private var displayStart: ContinuousClock.Instant?
     @ObservationIgnored private var displayInterval: OSSignpostIntervalState?
@@ -51,6 +52,7 @@ final class SlideshowController {
         isPlayable: @escaping @MainActor (Int64) -> Bool,
         isDisplayed: @escaping @MainActor (Int64) -> Bool = { _ in false },
         onShow: @escaping @MainActor (Int64) -> Void,
+        onStop: @escaping @MainActor () -> Void = {},
         mediaKind: @escaping @MainActor (Int64) -> SlideshowMediaKind = { _ in .image },
         videoDurationMS: @escaping @MainActor (Int64) -> Int64? = { _ in nil },
         onNextCollection: (@MainActor () async -> SlideshowSequenceSource?)? = nil
@@ -61,6 +63,7 @@ final class SlideshowController {
         self.isPlayable = isPlayable
         self.isDisplayed = isDisplayed
         self.onShow = onShow
+        self.onStop = onStop
         self.mediaKind = mediaKind
         self.videoDurationMS = videoDurationMS
         self.onNextCollection = onNextCollection
@@ -118,7 +121,10 @@ final class SlideshowController {
         scheduleTimer()
     }
 
-    func stop(message: String? = nil) {
+    /// `notify` はM9-1のキャッシュ全消去用。シャッフル切替の
+    /// stop→start のように、続けて再生を始める経路では false にする。
+    func stop(message: String? = nil, notify: Bool = true) {
+        let wasActive = isActive
         finishDisplayMeasurement()
         stopTimer()
         isPlaying = false
@@ -130,6 +136,12 @@ final class SlideshowController {
         failedIDs.removeAll()
         onNextCollection = nil
         self.message = message
+
+        let handler = onStop
+        onStop = nil
+        if notify, wasActive {
+            handler?()
+        }
     }
 
     /// 画像が表示されたらタイマーを開始する。間隔は表示完了から数える。

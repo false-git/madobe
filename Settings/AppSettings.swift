@@ -25,8 +25,12 @@ enum AppSettings {
     static let thumbnailCacheLayoutKey = "thumbnailCacheLayoutVersion"
     static let thumbnailCacheLayoutVersion = 2
 
-    /// SPEC §8.2: 表示用デコード画像のメモリキャッシュ上限（既定512MB）
-    static let imageMemoryCacheLimitBytes = 512 * 1024 * 1024
+    /// SPEC §8.2: 表示用デコード画像のメモリキャッシュ上限。
+    /// この1箇所を192に変えると192MiBへ切り替わる（M9-1の調整用）。
+    static let imageMemoryCacheLimitMiB = 256
+    static let imageMemoryCacheLimitBytes = imageMemoryCacheLimitMiB * 1024 * 1024
+    /// SPEC §8.2: キャッシュに保持する画像枚数の上限。
+    static let imageMemoryCacheCountLimit = 96
     /// SPEC §8.2: 先読み枚数（既定：前方3・後方2）。UserDefaultsで調整可能。
     static var prefetchForwardCount: Int {
         let value = UserDefaults.standard.integer(forKey: "prefetchForwardCount")
